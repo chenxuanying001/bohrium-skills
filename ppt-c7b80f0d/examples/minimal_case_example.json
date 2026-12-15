@@ -1,0 +1,36 @@
+{
+  "_example_notice": "ILLUSTRATIVE SYNTHETIC EXAMPLE ONLY — NOT A FORMAL EVALUATION CASE OR PREPARED ANSWER.",
+  "case_id": "example-demo-001",
+  "paper_path": "sample_paper.pdf",
+  "template_pptx": "institutional_template.pptx",
+  "constraints": {
+    "audience": "Peer Conference Session",
+    "duration_minutes": 10,
+    "slide_count": 8,
+    "language": "zh"
+  },
+  "output_contract": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "case_id",
+      "status",
+      "presentation_pptx",
+      "rendered_pdf",
+      "slide_evidence_map",
+      "sources",
+      "uncertainty",
+      "change_records"
+    ],
+    "properties": {
+      "case_id": { "type": "string" },
+      "status": { "type": "string", "enum": ["completed", "partial", "unverifiable"] },
+      "presentation_pptx": { "type": "string" },
+      "rendered_pdf": { "type": "string" },
+      "slide_evidence_map": { "type": "array" },
+      "sources": { "type": "array" },
+      "uncertainty": { "type": "array" },
+      "change_records": { "type": "array" }
+    }
+  }
+}

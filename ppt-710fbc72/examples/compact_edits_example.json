@@ -1,0 +1,46 @@
+{
+  "_example_notice": "EXAMPLE ONLY / 示意输入：展示 v3 紧凑编审文件 /app/work/edits.json 的两种模式（Mode A 初稿无损迁移微调；Mode B 源论文证据 ID 驱动编审），不代表任何正式评测案例答案。",
+  "mode_a_migration_delta_example": {
+    "reviewed_by_agent": true,
+    "slide_edits": [
+      {
+        "source_slide_number": 2,
+        "target_layout_partname": "/ppt/slideLayouts/slideLayout2.xml",
+        "title": "梯度缓冲层经源论文核实将循环保持率提升至 91.5 ± 0.4%",
+        "bullets": [
+          "500 次循环后容量保持率达 91.5 ± 0.4%（p < 0.01），优于未修饰对照 61.5%（见 图 1）。"
+        ],
+        "evidence_ids": [
+          "P_example_paper_p4_b1"
+        ]
+      }
+    ]
+  },
+  "mode_b_paper_authoring_example": {
+    "reviewed_by_agent": true,
+    "slides": [
+      {
+        "section_role": "cover",
+        "title": "【示例】固态电池高电压界面梯度缓冲层机制研究",
+        "subtitle": "示例作者 | 材料科学学术研讨会 • 6.0 min",
+        "evidence_ids": [
+          "P_example_paper_p1_b1"
+        ],
+        "bullets": [],
+        "speaker_notes": "开场交代 4.5 V 高电压固态电池界面副反应痛点与四页实证脉络。"
+      },
+      {
+        "section_role": "results",
+        "title": "梯度缓冲层将界面阻抗降低 64.0% 并实现 91.5 ± 0.4% 保持率",
+        "evidence_ids": [
+          "P_example_paper_p4_b1",
+          "TBL_example_paper_p4_t1"
+        ],
+        "bullets": [
+          "500 次循环后容量保持率达 91.5 ± 0.4%（p < 0.01），显著优于未修饰基线 61.5%（对比数据见 表 1）。"
+        ],
+        "speaker_notes": "引导听众横向对比表 1 中初始阻抗（480 vs 172 Ω·cm2）与 500 圈库仑效率差异。"
+      }
+    ]
+  }
+}

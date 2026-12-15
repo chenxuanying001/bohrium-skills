@@ -1,0 +1,95 @@
+{
+  "_illustrative_notice": "ILLUSTRATIVE MINIMAL EXAMPLE ONLY — NOT A FORMAL EVALUATION CASE OR PREPARED ANSWER.",
+  "case_id": "example-minimal-build",
+  "meta": {
+    "audience": "conference_talk",
+    "duration_minutes": 5,
+    "target_slide_count": 3,
+    "language": "en",
+    "footer_text": "Illustrative Example Deck"
+  },
+  "figures": [
+    {
+      "figure_id": "fig_demo_bar",
+      "mode": "replot_from_data",
+      "chart_type": "grouped_bar",
+      "data_rows": [
+        {"Model": "Baseline-A", "Accuracy": 84.2, "Err": 0.5},
+        {"Model": "Method-B", "Accuracy": 89.6, "Err": 0.4}
+      ],
+      "x_col": "Model",
+      "y_cols": ["Accuracy"],
+      "err_cols": {"Accuracy": "Err"},
+      "title": "Validation Accuracy (%) (n = 50)",
+      "y_label": "Accuracy (%)",
+      "y_lim": [0, 100],
+      "caption": "Fig. 1: Illustrative replot from verified notes table",
+      "source_citation": "example_source_notes.md#Abstract & Main Table",
+      "source_locator": "example_source_notes.md#L3-L6"
+    }
+  ],
+  "slides": [
+    {
+      "slide_number": 1,
+      "narrative_role": "title",
+      "layout": "Title Slide",
+      "title": "Adaptive Feature Pruning for Edge Sensor Inference",
+      "subtitle": "Illustrative Minimal Example (5-Minute Conference Pitch)",
+      "bullets": ["Headline result: **89.6%** accuracy (**+5.4 pp** over **84.2%** baseline) across **n = 50** trials"],
+      "speaking_seconds": 45,
+      "speaker_notes": "Welcome everyone. This illustrative example demonstrates how a three-slide pitch links every headline number directly to its source notes.",
+      "evidence": [
+        {
+          "claim_id": "C01",
+          "claim_or_element": "cover_summary",
+          "source_file": "example_source_notes.md",
+          "locator": "Abstract & Main Table",
+          "verbatim_numbers": ["89.6%", "5.4", "84.2%", "50"]
+        }
+      ]
+    },
+    {
+      "slide_number": 2,
+      "narrative_role": "key_results",
+      "layout": "Title and Content",
+      "title": "Method-B achieves 89.6% accuracy (+5.4 pp) while cutting memory by 38.5%",
+      "bullets": [
+        "**Accuracy gain**: Reaches **89.6 ± 0.4%** vs. Baseline-A at **84.2 ± 0.5%** (**n = 50**)",
+        "**Resource reduction**: Peak activation memory drops by **38.5%** in the reported test"
+      ],
+      "figure": {"figure_id": "fig_demo_bar"},
+      "speaking_seconds": 140,
+      "speaker_notes": "Read both bars from zero. The reported gap in accuracy is an absolute point difference. The memory reduction is a separate relative measure.",
+      "evidence": [
+        {
+          "claim_id": "C02",
+          "claim_or_element": "results_claim",
+          "source_file": "example_source_notes.md",
+          "locator": "Abstract & Main Table",
+          "verbatim_numbers": ["89.6", "0.4%", "84.2", "0.5%", "50", "38.5%"]
+        }
+      ]
+    },
+    {
+      "slide_number": 3,
+      "narrative_role": "limitations_and_conclusion",
+      "layout": "Title and Content",
+      "title": "Boundary condition: pruning overhead dominates below 16 channels",
+      "bullets": [
+        "**Applicable regime**: Net latency speedup holds when input channels **>= 16**",
+        "**Limitation**: Below **16** channels, gate mask indexing adds **0.12 ms** net overhead"
+      ],
+      "speaking_seconds": 115,
+      "speaker_notes": "Finally, note where our claim stops: ultra-narrow layers below sixteen channels should bypass gating to avoid mask dispatch overhead.",
+      "evidence": [
+        {
+          "claim_id": "C03",
+          "claim_or_element": "limitation_boundary",
+          "source_file": "example_source_notes.md",
+          "locator": "Section 4: Limitations",
+          "verbatim_numbers": ["16", "0.12 ms"]
+        }
+      ]
+    }
+  ]
+}

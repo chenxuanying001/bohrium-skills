@@ -1,0 +1,37 @@
+{
+  "_example_notice": "SYNTHETIC ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL BENCHMARK CASE OR PRE-PREPARED ANSWER",
+  "case_id": "synthetic-demo-enzyme-kinetics-01",
+  "title": "Synthetic Enzyme Reaction Rate Comparison Across Catalyst Formulations",
+  "prompt": "Query the synthetic catalyst SQLite database, audit missing/duplicate observations, compare reaction_rate_umol_min across catalyst_group with publication-grade figures, reproducible script, and self-contained caption.",
+  "dataset_path": "synth_catalyst_demo.db",
+  "output_contract": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "case_id",
+      "status",
+      "summary",
+      "chart_selection",
+      "figures",
+      "figure_caption",
+      "reproducible_code",
+      "anomalies",
+      "sources",
+      "uncertainty",
+      "change_records"
+    ],
+    "properties": {
+      "case_id": { "type": "string" },
+      "status": { "type": "string", "enum": ["partial", "completed", "failed", "unverifiable"] },
+      "summary": { "type": "string" },
+      "chart_selection": { "type": "object" },
+      "figures": { "type": "array" },
+      "figure_caption": { "type": "string" },
+      "reproducible_code": { "type": "string" },
+      "anomalies": { "type": "array" },
+      "sources": { "type": "array" },
+      "uncertainty": { "type": "array" },
+      "change_records": { "type": "array" }
+    }
+  }
+}

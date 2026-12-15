@@ -1,0 +1,97 @@
+{
+  "_illustrative_example_notice": "SYNTHETIC ILLUSTRATIVE EXAMPLE ONLY — NOT A FORMAL CONTEST CASE OR PREPARED ANSWER.",
+  "synthetic_case_json": {
+    "case_id": "demo-synthetic-001",
+    "output_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id",
+        "status",
+        "cleaned_csv",
+        "cleaned_row_count",
+        "quantitative_cu_count",
+        "unit_conversions_count",
+        "sources",
+        "uncertainty"
+      ],
+      "properties": {
+        "case_id": { "type": "string" },
+        "status": { "type": "string", "enum": ["partial", "success", "unverifiable"] },
+        "cleaned_csv": { "type": "string" },
+        "stratum_plot_png": { "type": "string" },
+        "cleaned_row_count": { "type": "integer" },
+        "quantitative_cu_count": { "type": "integer" },
+        "unit_conversions_count": { "type": "integer" },
+        "sources": { "type": "array", "items": { "type": "string" } },
+        "uncertainty": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "synthetic_cleaning_workorder": {
+    "output_csv_name": "cleaned_data.csv",
+    "primary_key": ["sample_id", "batch_id"],
+    "merge_complementary_duplicates": true,
+    "summary_row_policy": "separate",
+    "conflict_policy": "flag_retain_both",
+    "render_stratum_plot": true,
+    "plot_spec": {
+      "column": "cu_mg_l",
+      "title": "Synthetic Published Copper Strata (mg/L)"
+    },
+    "columns": {
+      "sample_id": { "type": "string", "is_primary_key": true },
+      "batch_id": { "type": "string", "is_primary_key": true },
+      "cu_mg_l": {
+        "type": "numeric",
+        "target_unit": "mg/L",
+        "decimal_places": 2,
+        "min_value": 0.0,
+        "aggregation_rule": "sum",
+        "aliases": ["Cu (mg/L)", "Cu_Conc"]
+      }
+    }
+  },
+  "synthetic_dirty_csv_lines": [
+    "sample_id,batch_id,Cu_Conc",
+    "S-01,B1,2.50 ± 0.15 Î¼g/mL",
+    "s_01,b1,2500 Î¼g/L",
+    "S-01,B2,0.00 mg/L",
+    "S-02,B1,ND",
+    "S-03,B1,< 10.0 Î¼g/L",
+    "S-04,B1,-999",
+    "Total,-,5.00 mg/L"
+  ],
+  "synthetic_agent_patch": {
+    "status": "success",
+    "bindings": [
+      {
+        "path": "/cleaned_row_count",
+        "evidence_file": "/tmp/demo_out/quality_report.json",
+        "evidence_pointer": "/row_accounting/analytical_detail_rows",
+        "scope": "global"
+      },
+      {
+        "path": "/quantitative_cu_count",
+        "evidence_file": "/tmp/demo_out/quality_report.json",
+        "evidence_pointer": "/columns/cu_mg_l/quantitative_numeric_count",
+        "scope": "global"
+      },
+      {
+        "path": "/unit_conversions_count",
+        "evidence_file": "/tmp/demo_out/quality_report.json",
+        "evidence_pointer": "/columns/cu_mg_l/unit_conversions_in_cleaned_rows",
+        "scope": "global"
+      }
+    ],
+    "patches": [
+      { "path": "/cleaned_csv", "value": "/tmp/demo_out/cleaned_data.csv" },
+      {
+        "path": "/uncertainty",
+        "value": [
+          "Published Total (5.00 mg/L) vs quantitative partial sum (2.50 mg/L) has 3 non-quantitative strata (ND, <0.01 mg/L, missing_entry); evaluated as incomplete_strata without imputation."
+        ]
+      }
+    ]
+  }
+}

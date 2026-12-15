@@ -1,0 +1,16 @@
+{
+  "_illustrative_notice": "ILLUSTRATIVE MINIMAL EDIT PLAN ONLY — NOT A FORMAL EVALUATION CASE OR PREPARED ANSWER.",
+  "version_tag": "v1",
+  "target_slide_count": 3,
+  "language": "zh",
+  "summary_rationale": "Illustrative surgical adaptation: switch Slide 2 headline to Chinese for advisor review while preserving untouched slides and master theme.",
+  "operations": [
+    {
+      "op": "update_slide",
+      "slide_number": 2,
+      "title": "Method-B 准确率达 89.6%（提升 5.4 个百分点），峰值显存占用下降 38.5%",
+      "speaker_notes": "面向导师组会复盘，我们将第二页标题切换为中文结论句式，同时完整保留右侧重绘柱状图与原始误差范围。",
+      "rationale": "Switch Slide 2 claim headline and oral notes to Chinese while keeping verbatim metrics intact."
+    }
+  ]
+}

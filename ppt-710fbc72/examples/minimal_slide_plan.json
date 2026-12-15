@@ -1,0 +1,138 @@
+{
+  "_example_notice": "EXAMPLE ONLY / 示意输入：本文件仅为说明 slide_plan.json 接口结构的最小示意样例，不代表任何正式评测案例答案。",
+  "case_id": "example-demo-case",
+  "mode": "paper_to_template",
+  "language": "zh",
+  "constraints": {
+    "audience": "材料科学学术研讨会",
+    "duration_minutes": 6,
+    "exact_slides": 4,
+    "min_slides": 4,
+    "max_slides": 4
+  },
+  "unified_footer_text": "【示例汇报】固态电解质界面稳定性机制",
+  "storyline": {
+    "research_problem": "高电压下界面副反应导致循环阻抗上升",
+    "methodology": "原位构筑纳米氟化物梯度缓冲层",
+    "key_results": [
+      "界面阻抗降低 64.0% 且 500 次循环容量保持率达 91.5 ± 0.4%"
+    ],
+    "limitations_and_scope": "低温（< -20 °C）离子电导率衰减仍待优化",
+    "conclusion": "梯度缓冲层有效兼顾高电压界面稳定与长循环寿命"
+  },
+  "slides": [
+    {
+      "slide_number": 1,
+      "section_role": "cover",
+      "layout_role": "cover",
+      "title": "【示例】固态电池高电压界面梯度缓冲层机制研究",
+      "subtitle": "示例作者 | 材料科学学术研讨会 • 6 min",
+      "claim": "固态电池高电压界面梯度缓冲层机制研究",
+      "bullets": [],
+      "figures": [],
+      "tables": [],
+      "speaker_notes": "[00:00–01:00 | ~60s] 【口头讲解】开场介绍高电压固态电池界面退化背景及本次四页汇报脉络。\n【证据定位】example_paper.pdf p.1 Title & Abstract",
+      "evidence": {
+        "source_file": "example_paper.pdf",
+        "locator": "example_paper.pdf p.1 Title & Abstract",
+        "quantitative_anchors": [],
+        "confidence": "high"
+      }
+    },
+    {
+      "slide_number": 2,
+      "section_role": "problem",
+      "layout_role": "title_and_content",
+      "title": "裸露正极界面在 4.5 V 高压下发生严重氧化分解",
+      "claim": "裸露正极界面在 4.5 V 高压下发生严重氧化分解",
+      "bullets": [
+        {
+          "text": "未修饰体系在 100 次循环后界面电荷转移阻抗激增至 480 Ω·cm2，容量衰减达 38.5%。",
+          "level": 0
+        },
+        {
+          "text": "构建兼具高氧化电位与低电子电导的梯度界面层是突破高压瓶颈的核心路径。",
+          "level": 0
+        }
+      ],
+      "figures": [],
+      "tables": [],
+      "speaker_notes": "[01:00–02:30 | ~90s] 【口头讲解】对比常规包覆层在高压循环下的开裂现象，引出本研究的梯度设计思路。\n【证据定位】example_paper.pdf p.2 §1 Introduction",
+      "evidence": {
+        "source_file": "example_paper.pdf",
+        "locator": "example_paper.pdf p.2 §1 Introduction",
+        "quantitative_anchors": [
+          "38.5%"
+        ],
+        "confidence": "high"
+      }
+    },
+    {
+      "slide_number": 3,
+      "section_role": "results",
+      "layout_role": "table_with_bullets",
+      "title": "梯度缓冲层将界面阻抗降低 64.0% 并提升长循环保持率",
+      "claim": "梯度缓冲层将界面阻抗降低 64.0% 并提升长循环保持率",
+      "bullets": [
+        {
+          "text": "500 次循环后容量保持率达到 91.5 ± 0.4%（p < 0.01），显著优于单层物理包覆对照（对比数据见 表 1）。",
+          "level": 0
+        }
+      ],
+      "figures": [],
+      "tables": [
+        {
+          "caption": "不同界面修饰策略电化学性能对照 [example_paper.pdf p.4 Table 1]",
+          "rows": [
+            ["样品分组", "初始界面阻抗", "500圈保持率", "库仑效率"],
+            ["未修饰基线", "480 Ω·cm2", "61.5%", "98.2%"],
+            ["梯度缓冲层（本研究）", "172 Ω·cm2", "91.5 ± 0.4%", "99.8%"]
+          ]
+        }
+      ],
+      "speaker_notes": "[02:30–04:30 | ~120s] 【口头讲解】引导听众横向对比表 1 中阻抗降幅与库仑效率提升，说明副反应被有效抑制。\n【证据定位】example_paper.pdf p.4 §3 Results & Table 1",
+      "evidence": {
+        "source_file": "example_paper.pdf",
+        "locator": "example_paper.pdf p.4 §3 Results & Table 1",
+        "quantitative_anchors": [
+          "64.0%",
+          "91.5 ± 0.4%",
+          "p < 0.01",
+          "61.5%",
+          "98.2%",
+          "99.8%"
+        ],
+        "confidence": "high"
+      }
+    },
+    {
+      "slide_number": 4,
+      "section_role": "limitations",
+      "layout_role": "title_and_content",
+      "title": "低温适用边界与核心研究结论",
+      "claim": "低温适用边界与核心研究结论",
+      "bullets": [
+        {
+          "text": "局限边界：在 -20 °C 以下低温环境中界面脱溶剂化能垒升高，倍率保持率下降 24.0%。",
+          "level": 0
+        },
+        {
+          "text": "核心结论：常温高压工况下梯度缓冲层实现 91.5 ± 0.4% 稳定循环，可迁移至高镍正极体系。",
+          "level": 0
+        }
+      ],
+      "figures": [],
+      "tables": [],
+      "speaker_notes": "[04:30–06:00 | ~90s] 【口头讲解】客观交代低温工况限制并收束全文主线，欢迎听众就合成工艺提问。\n【证据定位】example_paper.pdf p.6 §4 Limitations & §5 Conclusion",
+      "evidence": {
+        "source_file": "example_paper.pdf",
+        "locator": "example_paper.pdf p.6 §4 Limitations & §5 Conclusion",
+        "quantitative_anchors": [
+          "24.0%",
+          "91.5 ± 0.4%"
+        ],
+        "confidence": "high"
+      }
+    }
+  ]
+}

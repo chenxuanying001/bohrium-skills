@@ -1,0 +1,102 @@
+# Scientific Figure Series Asset & Style Unifier (`sci-figure-series-unifier`)
+
+A reusable, deterministic Skill and Python toolkit for **G01 — 系列图的素材与风格统一**: unifying object drawings, canonical icons, color palettes, typography, stroke weights, and connector routing across multi-figure scientific series, preserving cross-directory continuation configs and in-place panel replacements, orchestrating and verifying declared image-generation/editing models into scored deliverables, rendering high-DPI PNG previews + series contact sheets, and projecting Harbor output contracts.
+
+---
+
+## 1. Package Layout (Pure UTF-8 Text Package)
+
+```text
+sci-figure-series-unifier/
+├── SKILL.md                                    # Agent 3-step workflow (`inspect` -> `validate-plan` -> `build --strict`)
+├── SUBMISSION.md                               # Contest narrative: 好任务 / 好作品 / 好效果
+├── README.md                                   # Invocation guide, inputs/outputs & boundaries
+├── scripts/
+│   ├── series_toolkit.py                       # Unified CLI (`inspect`, `validate-plan`, `build`, `audit`, `render-png`, `run`)
+│   ├── svg_geometry_and_css.py                 # W3C viewBox/affine transforms, S/T/A path sampling, CSS cascade & TrueType metrics
+│   ├── style_and_asset_extractor.py            # Per-token style miner, `<symbol>` closure compiler, continuation & 3-pass replace planner
+│   ├── image_gen_orchestrator.py               # Typed CLI/HTTP/native image job compiler & protected-ROI/guard-zone acceptance gate
+│   ├── svg_series_unifier.py                   # Non-destructive SVG/hybrid unifier, obstacle-routed synthesizer & high-DPI PNG renderer
+│   ├── series_consistency_auditor.py           # Independent source-vs-output 4D verifier against `frozen_source_evidence.json`
+│   ├── contract_guard.py                       # <30ms checkpoint, typed `resources.yaml` parser & recursive `$ref`/`oneOf` projector
+│   ├── self_benchmark.py                       # Reproducible 10-case synthetic & adversarial verification suite (external temp dir)
+│   └── package_audit.py                        # UTF-8 text-only / size / secret compliance checker
+├── references/
+│   └── series_style_and_asset_guide.md         # Token precedence, per-node placement ledger, continuation scopes & image-edit gates
+└── examples/
+    └── sample_series_plan.json                 # Declarative example unifying an existing figure + adding a new stage
+```
+
+---
+
+## 2. Quick Start & CLI Reference
+
+### Standard 3-Step Harbor Container Execution
+
+```bash
+# Step 1: Immediate <30ms result.json checkpoint + source evidence freeze + lean plan -> /app/work/series_plan.json
+python3 /skills/weekly-skill/scripts/series_toolkit.py inspect \
+  --case /input/case.json \
+  --work /app/work \
+  --output /app/output
+
+# Step 2: Patch & preflight-validate series_plan.json by stable IDs or JSON pointers (plus optional native candidate import)
+python3 /skills/weekly-skill/scripts/series_toolkit.py validate-plan \
+  --plan /app/work/series_plan.json \
+  --patch /app/work/plan_patch.json \
+  --output /app/output
+
+# Step 3: Atomic staged build (verified image jobs + SVG/PNG composition + contact sheet + 4D audit + contract projection)
+# (Append --invoke-image-tool when selected_image_route == "declared_cli_or_http_adapter")
+python3 /skills/weekly-skill/scripts/series_toolkit.py build \
+  --plan /app/work/series_plan.json \
+  --output /app/output \
+  --work /app/work \
+  --case /input/case.json \
+  --strict
+
+# Optional fast contract-only repair for custom unmapped output_contract fields (without re-rendering SVGs/PNGs):
+python3 /skills/weekly-skill/scripts/series_toolkit.py build \
+  --plan /app/work/series_plan.json \
+  --output /app/output \
+  --work /app/work \
+  --case /input/case.json \
+  --contract-only \
+  --patch /app/work/contract_patch.json \
+  --strict
+```
+
+### Local Self-Check & Compliance Audit
+
+```bash
+python3 -B scripts/self_benchmark.py
+python3 -B scripts/package_audit.py .
+```
+
+---
+
+## 3. Inputs, Outputs & Reusable Configuration Formats
+
+### Accepted Inputs
+- `/input/case.json` and `task.md`: Series descriptions, per-node/per-stage asset bindings & counts (including `0` prohibitions), style rules, `add_figures` / `replace_figures` specs, and `output_contract`.
+- Existing `.svg` or `.png`/`.jpg` series figures and style reference figures (`ref/*.svg`, `ref/*.png`).
+- Asset libraries (`assets/*.svg`, `assets/*.png`, `assets/*.jpg`, `<symbol>` definitions inside reference SVGs).
+- Pre-existing `style_config.json`/`.yaml` and `asset_stage_mapping.json`/`.yaml` (including moved continuation directories with paired `.svg`/`.png` exports).
+- Optional CLI/HTTP image-generation or editing tool declarations in `environment/resources.yaml` (or Harness-native image candidates).
+
+### Generated Deliverables (`/app/output/`)
+- **Editable Unified & Synthesized Figures**: Self-contained `.svg` files with namespaced `<defs>/<symbol>`, per-slot `<use data-node-id="..." data-slot-id="..." data-asset-id="..."/>`, obstacle-routed connectors, and editable `<text>`/`<tspan>` scientific labels (plus `pure_png` mode when explicitly requested by contract).
+- **High-DPI Previews & Contact Sheet**: 300-DPI `.png` previews rendered capable-backend-first (`cairosvg`, `rsvg-convert`, `inkscape`, `pymupdf` with viewport-accurate `<use>` & `stroke-dasharray` materialization, or TrueType `Pillow`) plus `/app/work/contact_sheet.png`.
+- **Reusable Style Configuration (`style_config.json` / `.yaml`)**: Normalized `#RRGGBB` palette, semantic entity roles, typography (`edge_label_size`, `annotation_size`), geometry (`container_stroke_width`), connector markers, layout rules, and `token_sources` provenance.
+- **Reusable Asset-to-Stage Mapping (`asset_stage_mapping.json` / `.yaml`)**: `series_id`, `style_id`, `reuse_protocol` relative refs, series `object_asset_bindings`, stage-local `stage_object_bindings`, DOM-canonicalized `<symbol>` catalog hashes, and per-stage `node_bindings` + `placed_asset_counts`.
+- **Contract Metadata (`/app/output/result.json`)**: Validated against `case.json#output_contract` (supporting recursive `$ref`, `oneOf`, nullable types, and `additionalProperties: false` closed schemas).
+
+---
+
+## 4. Applicable Scope & Known Limitations
+
+- **Supported**: Mechanism pathways, experimental workflows, catalytic stages, biological signaling cascades, electrochemistry/SEI stage diagrams, hybrid plot+diagram panels, and modular matrices in `horizontal`, `vertical`, or `grid` orientations.
+- **Explicit Boundaries**:
+  1. Never invents scientific claims, chemical formulas, numeric values, or reaction intermediates not grounded in the case inputs.
+  2. Flattened raster input panels (`.png`/`.jpg`) do not fabricate synthetic vector node counts (`node_count` stays `null` unless explicit slots/nodes are defined); internal pixels are modified only via verified declared image-editing tools (`protected_regions` + `text_free_zones` gated) or explicit `replace_figure` vector reconstruction.
+  3. Complex organic freehand anatomy without provided SVG/PNG assets or a declared image tool relies on supplied assets or parametric scientific symbols rather than unverified freehand illustration.

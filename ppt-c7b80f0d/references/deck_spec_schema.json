@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AcademicPresentationDeckSpec",
+  "description": "Declarative intermediate plan validated by load_and_validate_deck_spec (v3.0) before compiling master-inheriting or OPC-migrated editable .pptx decks and post-save slide_evidence_map.json.",
+  "type": "object",
+  "required": ["slides"],
+  "properties": {
+    "deck_title": {
+      "type": "string",
+      "description": "Academic presentation title derived from the source paper (defaults to primary extracted title when omitted)."
+    },
+    "language": {
+      "type": "string",
+      "enum": ["zh", "en", "bilingual"],
+      "description": "Primary slide language matching frozen task/case constraints."
+    },
+    "audience": {
+      "type": "string",
+      "description": "Target audience profile (e.g., Peer Conference Session, Thesis Committee, Interdisciplinary Group Seminar)."
+    },
+    "duration_minutes": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Allocated oral presentation duration in minutes; used to allocate deterministic integer allocated_seconds across slides."
+    },
+    "target_slide_count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60,
+      "description": "Optional strict positive integer; derived from len(slides) when omitted and checked against frozen constraints."
+    },
+    "footer_text": {
+      "type": "string",
+      "description": "Concise citation or venue label populated into slide FOOTER placeholders when present."
+    },
+    "slides": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["narrative_role", "assertion_title"],
+        "properties": {
+          "slide_number": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional 1-based ordinal; derived from array index when omitted and rejected if out of sequence."
+          },
+          "source_slide_number": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "description": "Required 1-based slide index in starting_deck_pptx when operation is `keep` or `edit_in_place` (duplicate retention across slides is rejected)."
+          },
+          "operation": {
+            "type": "string",
+            "enum": ["add", "keep", "edit_in_place", "replace", "split"],
+            "description": "Slide operation: `keep` preserves source slide & notes; `edit_in_place` patches targeted shapes while preserving untouched charts, groups, and merged tables."
+          },
+          "target_shape_id": {
+            "type": ["integer", "null"],
+            "description": "Explicit shape_id (top-level or grouped child) from starting_deck_diagnosis.json to receive updated bullets during `edit_in_place`."
+          },
+          "target_placeholder_idx": {
+            "type": ["integer", "null"],
+            "description": "Explicit placeholder_idx from starting_deck_diagnosis.json to receive updated bullets during `edit_in_place`."
+          },
+          "replace_target_shape_id": {
+            "type": ["integer", "null"],
+            "description": "Explicit existing visual shape_id to replace in place when updating a figure or table under `edit_in_place`."
+          },
+          "clear_bullets": {
+            "type": "boolean",
+            "description": "Must be set to true to intentionally clear body text on `edit_in_place`; an empty `bullets: []` alone never wipes existing text."
+          },
+          "allocated_seconds": {
+            "type": "integer",
+            "minimum": 10,
+            "description": "Optional strict positive integer speaking time in seconds; deterministically derived to sum to round(duration_minutes * 60) when omitted."
+          },
+          "narrative_role": {
+            "type": "string",
+            "enum": [
+              "cover",
+              "problem_motivation",
+              "prior_work_gap",
+              "method_overview",
+              "core_mechanism",
+              "experimental_setup",
+              "key_results",
+              "ablation_analysis",
+              "case_or_error_analysis",
+              "limitations_discussion",
+              "conclusion_takeaways"
+            ]
+          },
+          "layout_preference": {
+            "type": ["string", "integer", "null"],
+            "description": "Optional layout index, exact layout name, `master_idx:layout_name`, or semantic category (`title_cover`, `two_column`, `picture_with_caption`, `title_and_content`)."
+          },
+          "assertion_title": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Claim-driven headline stating the slide's supported scientific conclusion."
+          },
+          "subtitle": {
+            "type": "string",
+            "description": "Used on cover or section-divider slides."
+          },
+          "bullets": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "oneOf": [
+                { "type": "string" },
+                {
+                  "type": "object",
+                  "required": ["text"],
+                  "properties": {
+                    "text": { "type": "string" },
+                    "level": { "type": "integer", "minimum": 0, "maximum": 2 }
+                  }
+                }
+              ]
+            }
+          },
+          "visual": {
+            "type": ["object", "null"],
+            "properties": {
+              "visual_id": {
+                "type": "string",
+                "description": "Stable visual ID from paper_evidence.json (use `doc_XX::Fig. Y` when multiple documents share bare IDs)."
+              },
+              "doc_id": {
+                "type": ["string", "null"],
+                "description": "Optional document catalog ID (`doc_01`, `doc_02`, ...) disambiguating multi-paper visuals."
+              },
+              "visual_action": {
+                "type": "string",
+                "enum": ["add", "replace"],
+                "description": "For `edit_in_place`: `replace` requires `replace_target_shape_id` on the slide or `target_shape_id` inside `visual`."
+              },
+              "target_shape_id": {
+                "type": ["integer", "null"],
+                "description": "Alternative location for explicit target shape_id when `visual_action` is `replace`."
+              },
+              "visual_type": { "type": "string", "enum": ["figure_image", "native_table"] },
+              "image_path": { "type": "string" },
+              "table_rows": {
+                "type": ["array", "null"],
+                "items": { "type": "array", "items": { "type": "string" } }
+              },
+              "prefer_image": { "type": "boolean" },
+              "evidence_kind": {
+                "type": "string",
+                "enum": [
+                  "experimental_data",
+                  "mixed_comparison",
+                  "schematic_conceptual",
+                  "prior_work_baseline",
+                  "setup_or_taxonomy",
+                  "equation_formulation",
+                  "unverified"
+                ]
+              },
+              "caption": { "type": "string" },
+              "page": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "speaker_notes": {
+            "oneOf": [
+              { "type": "string" },
+              {
+                "type": "object",
+                "properties": {
+                  "transition_hook": { "type": "string" },
+                  "core_explanation": { "type": "string" },
+                  "qa_backup": { "type": "string" }
+                }
+              }
+            ]
+          },
+          "adaptation_action": {
+            "type": "string",
+            "description": "Human-readable summary recorded into change_records during starting-deck adaptation."
+          },
+          "evidence_links": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["section", "page"],
+              "properties": {
+                "doc_id": { "type": "string" },
+                "source_file": { "type": "string" },
+                "section": { "type": "string" },
+                "page": { "type": "integer", "minimum": 1 },
+                "line": { "type": ["integer", "null"], "minimum": 1 },
+                "bbox": { "type": ["array", "null"], "items": { "type": "number" } },
+                "figure_or_table_id": { "type": ["string", "null"] },
+                "verbatim_quote_or_numbers": { "type": "string" }
+              }
+            }
+          },
+          "uncertainty_notes": { "type": "string" }
+        }
+      }
+    }
+  }
+}

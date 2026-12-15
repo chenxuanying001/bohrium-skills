@@ -1,0 +1,178 @@
+{
+  "_comment": "Illustrative declarative series_plan.json (v3) showing unification of 1 existing figure plus synthesis of 1 newly added stage (paths are illustrative placeholders).",
+  "schema_version": "3.0",
+  "plan_reviewed": true,
+  "case_id": "illustrative-catalysis-series",
+  "style_config_output": "style_config.json",
+  "asset_mapping_output": "asset_stage_mapping.json",
+  "style_config": {
+    "schema_version": "1.0",
+    "style_id": "catalysis-series-unified-v1",
+    "source_provenance": {
+      "base": "scientific_default",
+      "reference_figure": "/input/reference_style.svg"
+    },
+    "palette": {
+      "primary": "#1B4F72",
+      "secondary": "#117A65",
+      "accent": "#B9770E",
+      "success": "#0D9488",
+      "highlight": "#7C3AED",
+      "danger": "#DC2626",
+      "neutral_stroke": "#334155",
+      "neutral_fill": "#F1F5F9",
+      "canvas_bg": "#FFFFFF",
+      "text_primary": "#0F172A",
+      "text_secondary": "#475569"
+    },
+    "semantic_roles": {
+      "substrate": {
+        "stroke": "#117A65",
+        "fill": "#DFEFEA",
+        "text_color": "#0F172A",
+        "badge_color": "#117A65"
+      },
+      "catalyst": {
+        "stroke": "#1B4F72",
+        "fill": "#E1E9EE",
+        "text_color": "#0F172A",
+        "badge_color": "#1B4F72"
+      },
+      "intermediate": {
+        "stroke": "#B9770E",
+        "fill": "#F6EDE0",
+        "text_color": "#0F172A",
+        "badge_color": "#B9770E"
+      },
+      "product": {
+        "stroke": "#0D9488",
+        "fill": "#DFF1F0",
+        "text_color": "#0F172A",
+        "badge_color": "#0D9488"
+      },
+      "default": {
+        "stroke": "#1B4F72",
+        "fill": "#E1E9EE",
+        "text_color": "#0F172A",
+        "badge_color": "#1B4F72"
+      }
+    },
+    "typography": {
+      "font_family": "Arial, Helvetica, 'Noto Sans SC', sans-serif",
+      "title_size": 16.0,
+      "stage_header_size": 14.0,
+      "node_label_size": 12.5,
+      "sublabel_size": 11.0,
+      "edge_label_size": 11.0,
+      "annotation_size": 11.0,
+      "title_weight": "700",
+      "label_weight": "600",
+      "body_weight": "400",
+      "text_color": "#0F172A"
+    },
+    "geometry": {
+      "node_stroke_width": 2.0,
+      "connector_stroke_width": 2.0,
+      "container_stroke_width": 1.5,
+      "corner_radius": 8.0,
+      "icon_box_size": 36.0,
+      "node_min_width": 136.0,
+      "node_min_height": 68.0,
+      "node_gap_x": 64.0,
+      "node_gap_y": 52.0,
+      "canvas_padding": 36.0
+    },
+    "connectors": {
+      "stroke_color": "#1B4F72",
+      "marker_size": 7.0,
+      "solid_dasharray": "none",
+      "dashed_dasharray": "6,4",
+      "line_cap": "round",
+      "line_join": "round"
+    },
+    "layout_rules": {
+      "default_orientation": "horizontal",
+      "preserve_per_figure_orientation": true,
+      "preserve_node_counts": true,
+      "preserve_scientific_labels": true
+    }
+  },
+  "asset_catalog": {
+    "fe_catalyst": {
+      "asset_id": "fe_catalyst",
+      "symbol_id": "asset-fe_catalyst",
+      "source_kind": "external_svg",
+      "source_path": "/input/assets/fe_catalyst.svg",
+      "viewBox": "0 0 40 40",
+      "scientific_meaning": "α-Fe2O3 nanoparticle active site",
+      "aliases": ["fe_catalyst", "catalyst"],
+      "color_mode": "preserve_intrinsic",
+      "svg_symbol_xml": "<symbol id=\"asset-fe_catalyst\" viewBox=\"0 0 40 40\"><circle cx=\"20\" cy=\"20\" r=\"15\" fill=\"#D6EAF8\" stroke=\"#1B4F72\" stroke-width=\"2.2\"/><circle cx=\"14\" cy=\"15\" r=\"3\" fill=\"#B9770E\"/><circle cx=\"26\" cy=\"17\" r=\"2.8\" fill=\"#B9770E\"/></symbol>"
+    },
+    "ch3oh_product": {
+      "asset_id": "ch3oh_product",
+      "symbol_id": "asset-ch3oh_product",
+      "source_kind": "external_svg",
+      "source_path": "/input/assets/ch3oh_product.svg",
+      "viewBox": "0 0 40 40",
+      "scientific_meaning": "CH3OH product molecule",
+      "aliases": ["ch3oh_product", "product"],
+      "color_mode": "preserve_intrinsic",
+      "svg_symbol_xml": "<symbol id=\"asset-ch3oh_product\" viewBox=\"0 0 40 40\"><polygon points=\"20,5 34,15 29,33 11,33 6,15\" fill=\"#D1F2EB\" stroke=\"#117A65\" stroke-width=\"2.2\"/></symbol>"
+    }
+  },
+  "figures": [
+    {
+      "figure_id": "stage_01",
+      "operation": "keep",
+      "action": "unify_existing",
+      "source_svg": "/input/stage1.svg",
+      "output_svg": "figures/stage_01.svg",
+      "output_png": "figures/stage_01.png",
+      "render_png": true,
+      "required_assets": [
+        {"object_type": "fe_catalyst", "asset_id": "fe_catalyst", "required_count": 3}
+      ],
+      "preserve_labels": ["α-Fe₂O₃ Active Bed", "350 °C"]
+    },
+    {
+      "figure_id": "stage_02_added",
+      "operation": "add",
+      "action": "synthesize_new",
+      "title": "Stage 2: Catalyst Regeneration & Product Recovery",
+      "layout_orientation": "horizontal",
+      "output_svg": "figures/stage_02.svg",
+      "output_png": "figures/stage_02.png",
+      "render_png": true,
+      "auto_chain": false,
+      "nodes": [
+        {
+          "id": "n1",
+          "label": "H₂ Reduction Purge",
+          "sublabel": "400 °C, 2.0 MPa",
+          "object_type": "fe_catalyst",
+          "role": "catalyst",
+          "asset_id": "fe_catalyst",
+          "asset_count": 3
+        },
+        {
+          "id": "n2",
+          "label": "CH₃OH Recovery (94.2%)",
+          "sublabel": "STY = 0.68 g·g_cat⁻¹·h⁻¹",
+          "object_type": "ch3oh_product",
+          "role": "product",
+          "asset_id": "ch3oh_product",
+          "asset_count": 2
+        }
+      ],
+      "edges": [
+        {"from": "n1", "to": "n2", "label": "Desorption", "style": "solid", "bidirectional": false}
+      ],
+      "required_assets": [
+        {"object_type": "fe_catalyst", "asset_id": "fe_catalyst", "required_count": 3},
+        {"object_type": "ch3oh_product", "asset_id": "ch3oh_product", "required_count": 2}
+      ],
+      "preserve_labels": ["H₂ Reduction Purge", "CH₃OH Recovery (94.2%)"]
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "_comment": "Synthetic minimal invocation example illustrating G04 case.json input structure.",
+  "case_id": "synthetic-g04-demo-01",
+  "input_image": "catalysis_pathway.svg",
+  "language_mode": "bilingual",
+  "labels": [
+    {
+      "id": "L01",
+      "original_text": "Catlyst: Fe2O3",
+      "zh": "氮掺杂碳负载 Fe₂O₃ 催化剂",
+      "en": "Fe₂O₃/N-doped Carbon Catalyst"
+    },
+    {
+      "id": "L02",
+      "original_text": "Gibbs Energy dg = -24.5 +- 0.8 kJ/mol",
+      "zh": "吉布斯自由能变 ΔG° = -24.5 ± 0.8 kJ·mol⁻¹",
+      "en": "Gibbs Free Energy ΔG° = -24.5 ± 0.8 kJ·mol⁻¹"
+    }
+  ],
+  "output_contract": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["case_id", "status", "output_image", "language_mode", "label_check_report"],
+    "properties": {
+      "case_id": {"type": "string"},
+      "status": {"type": "string", "enum": ["success", "partial", "failed"]},
+      "output_image": {"type": "string"},
+      "language_mode": {"type": "string", "enum": ["en", "zh", "bilingual"]},
+      "label_check_report": {"type": "object"}
+    }
+  }
+}
