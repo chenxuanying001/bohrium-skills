@@ -1,0 +1,68 @@
+{
+  "script": "translate.py",
+  "expect": {
+    "bilingual.md": [
+      "信号漂移可能减少",
+      "图 2.",
+      "[8]",
+      "S00003"
+    ],
+    "terms.csv": [
+      "信号漂移,2,2"
+    ]
+  },
+  "faults": [
+    {
+      "set": [
+        [
+          [
+            "rows",
+            1,
+            "after"
+          ],
+          "在 35 °C 时，漂移减少 3% [7]。"
+        ]
+      ],
+      "detect": [
+        "term_drift",
+        "changed_units",
+        "changed_citations",
+        "review_hedge"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "rows",
+            2,
+            "id"
+          ],
+          "S00002"
+        ]
+      ],
+      "detect": [
+        "duplicate_or_extra_row",
+        "missing_target"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "rows",
+            2,
+            "after"
+          ],
+          "图 3. 当 $r_j=0$ 时，观察到偏移。"
+        ]
+      ],
+      "detect": [
+        "changed_math",
+        "changed_figure",
+        "review_negation"
+      ]
+    }
+  ],
+  "prepare": []
+}

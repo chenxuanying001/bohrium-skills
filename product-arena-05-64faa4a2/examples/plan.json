@@ -1,0 +1,120 @@
+{
+  "required_parameters": [
+    "learning_rate",
+    "seed"
+  ],
+  "parameters": [
+    {
+      "key": "lr",
+      "observations": [
+        {
+          "scope": "X",
+          "kind": "config",
+          "source": "S00001",
+          "value": 0.01
+        },
+        {
+          "scope": "X",
+          "kind": "log",
+          "source": "S00003",
+          "value": 0.02
+        }
+      ],
+      "use": 1,
+      "decision": "Runtime log for X reports the effective rate. Keep the prior configuration for audit."
+    },
+    {
+      "key": "seed",
+      "observations": [
+        {
+          "scope": "X",
+          "kind": "log",
+          "source": "S00003",
+          "value": 42
+        }
+      ],
+      "use": 0
+    }
+  ],
+  "passages": [
+    {
+      "id": "s",
+      "section": "steps",
+      "text": "Trim spaces in each input row and save the cleaned table.",
+      "input": "rows",
+      "action": "trim",
+      "output": "table",
+      "refs": [
+        "S00005"
+      ]
+    },
+    {
+      "id": "h",
+      "section": "setup",
+      "text": "Run X used the CPU.",
+      "refs": [
+        "S00003"
+      ]
+    },
+    {
+      "id": "p",
+      "section": "parameters",
+      "text": "Run X used a learning rate of 0.02 and seed 42.",
+      "parameters": [
+        "lr",
+        "seed"
+      ],
+      "scope": "X"
+    },
+    {
+      "id": "d",
+      "section": "dataset",
+      "text": "Sample set v1 contains 6 training and 4 test records.",
+      "refs": [
+        "S00004"
+      ]
+    },
+    {
+      "id": "c",
+      "section": "controls",
+      "text": "The baseline omitted trimming with the split and metric held fixed.",
+      "refs": [
+        "S00006"
+      ],
+      "baseline": "raw",
+      "fixed": "split, metric",
+      "varied": "trimming"
+    },
+    {
+      "id": "r",
+      "section": "reproducibility",
+      "text": "Use the CPU with seed 42.",
+      "command": "python demo.py --seed 42",
+      "refs": [
+        "S00007"
+      ]
+    },
+    {
+      "id": "l",
+      "section": "limitations",
+      "text": "A single split limits generalization.",
+      "refs": [
+        "S00008"
+      ]
+    }
+  ],
+  "splits": [
+    {
+      "dataset": "Sample set",
+      "version": "v1",
+      "parts": {
+        "train": 6,
+        "test": 4
+      },
+      "total": 10,
+      "refs": [
+        "S00004"
+      ]
+    }
+  ]
+}

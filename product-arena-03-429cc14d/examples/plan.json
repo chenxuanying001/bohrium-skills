@@ -1,0 +1,76 @@
+{
+  "scope": [
+    "S00001",
+    "S00002"
+  ],
+  "style": "numeric",
+  "references": [
+    {
+      "id": "a",
+      "author": "A. Example",
+      "title": "Meter stability",
+      "year": 2022,
+      "journal": "Test Notes",
+      "doi": "10.0000/synthetic-a",
+      "refs": [
+        "S00003"
+      ]
+    },
+    {
+      "id": "b",
+      "author": "B. Demo",
+      "title": "Review of Drift",
+      "year": 2023,
+      "journal": "Test Notes",
+      "refs": [
+        "S00004"
+      ]
+    },
+    {
+      "id": "c",
+      "author": "A. Example",
+      "title": "Meter stability",
+      "year": 2022,
+      "journal": "Test Notes",
+      "doi": "https://doi.org/10.0000/synthetic-a",
+      "refs": [
+        "S00005"
+      ]
+    }
+  ],
+  "citations": [
+    {
+      "sid": "S00001",
+      "match": "[8]",
+      "keys": [
+        "b"
+      ],
+      "support": {
+        "b": {
+          "refs": [
+            "S00006"
+          ],
+          "basis": "Examines the reported change.",
+          "status": "direct"
+        }
+      }
+    },
+    {
+      "sid": "S00002",
+      "match": "[2,7]",
+      "keys": [
+        "c",
+        "a"
+      ],
+      "support": {
+        "c": {
+          "refs": [
+            "S00007"
+          ],
+          "basis": "The trial compares both meters.",
+          "status": "direct"
+        }
+      }
+    }
+  ]
+}

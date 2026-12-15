@@ -1,0 +1,3 @@
+Room study | Example Team | 2025 | v1
+In indoor trials, Method A scored 4 points higher than Method B.
+Method A showed no difference from Method B in outdoor trials.

@@ -1,0 +1,80 @@
+{
+  "papers": [
+    "memo.md"
+  ],
+  "aliases": {
+    "offset": [
+      "shift",
+      "偏差"
+    ]
+  },
+  "required_sections": [
+    "S00001",
+    "S00003",
+    "S00006"
+  ],
+  "cards": [
+    {
+      "id": "C1",
+      "field": "question",
+      "text": "Does calibration affect the offset?",
+      "refs": [
+        "S00002"
+      ],
+      "section": "S00001"
+    },
+    {
+      "id": "C2",
+      "field": "data",
+      "text": "The study used 12 bench trials.",
+      "refs": [
+        "S00004"
+      ],
+      "section": "S00003"
+    },
+    {
+      "id": "C3",
+      "field": "method",
+      "text": "The team calibrated a single meter.",
+      "refs": [
+        "S00005"
+      ],
+      "section": "S00003",
+      "conditions": "bench only"
+    },
+    {
+      "id": "C4",
+      "field": "result",
+      "text": "The offset fell by 2 ms.",
+      "refs": [
+        "S00007"
+      ],
+      "section": "S00006",
+      "conditions": "bench only",
+      "metric": "offset reduction",
+      "value": 2,
+      "unit": "ms",
+      "tags": [
+        "shift"
+      ]
+    },
+    {
+      "id": "C5",
+      "field": "conclusion",
+      "text": "Calibration improved bench precision.",
+      "refs": [
+        "S00008"
+      ],
+      "section": "S00006"
+    },
+    {
+      "id": "C6",
+      "field": "limitation",
+      "text": "Field conditions were not tested.",
+      "refs": [
+        "S00009"
+      ],
+      "section": "S00006"
+    }
+  ]
+}

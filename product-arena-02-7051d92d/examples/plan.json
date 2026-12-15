@@ -1,0 +1,27 @@
+{
+  "sentences": true,
+  "terms": {
+    "sensor": "sensor",
+    "signal lag": "signal lag"
+  },
+  "rows": [
+    {
+      "id": "S00001.1",
+      "kind": "agreement",
+      "after": "The sensor shows a signal lag of 8 ms [2].",
+      "reason": "The singular subject takes shows."
+    },
+    {
+      "id": "S00001.2",
+      "kind": "clarity",
+      "after": "This finding may depend on humidity.",
+      "reason": "Refer to the preceding observation and retain the hedge."
+    },
+    {
+      "id": "S00002.1",
+      "kind": "agreement",
+      "after": "The sensor was not tested at 5 °C.",
+      "reason": "Use a singular auxiliary and preserve negation."
+    }
+  ]
+}

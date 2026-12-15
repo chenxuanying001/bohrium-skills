@@ -1,0 +1,92 @@
+{
+  "script": "notes.py",
+  "expect": {
+    "notes.md": [
+      "# memo.md",
+      "## Methods",
+      "C4",
+      "S00007"
+    ],
+    "comparison.csv": [
+      "question,data,method,result,conclusion,limitation",
+      "2 ms"
+    ]
+  },
+  "faults": [
+    {
+      "set": [
+        [
+          [
+            "cards",
+            3,
+            "text"
+          ],
+          "The offset fell by 7 ms."
+        ],
+        [
+          [
+            "cards",
+            3,
+            "section"
+          ],
+          "S00001"
+        ]
+      ],
+      "detect": [
+        "unlinked_number",
+        "wrong_section"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "cards",
+            5,
+            "field"
+          ],
+          "result"
+        ],
+        [
+          [
+            "cards",
+            1,
+            "refs"
+          ],
+          [
+            "S99100"
+          ]
+        ]
+      ],
+      "detect": [
+        "field_gap",
+        "unknown_source"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "cards",
+            3,
+            "refs"
+          ],
+          [
+            {
+              "id": "S00007",
+              "quote": "in the field"
+            }
+          ]
+        ]
+      ],
+      "detect": [
+        "quote_mismatch"
+      ]
+    }
+  ],
+  "prepare": [
+    [
+      "outline"
+    ]
+  ]
+}

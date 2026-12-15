@@ -1,0 +1,2 @@
+The sensor show a signal lag of 8 ms [2]. This result may depend on humidity.
+The sensor were not tested at 5 °C.

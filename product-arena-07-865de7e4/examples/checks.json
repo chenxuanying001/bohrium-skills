@@ -1,0 +1,19 @@
+[
+  {
+    "id": "sign",
+    "literal": "y_i = x_i - b",
+    "basis": "Synthetic brief requires subtracting the offset.",
+    "count": 1
+  },
+  {
+    "id": "high",
+    "literal": "High & 18 & 16",
+    "basis": "18 mm minus 2 mm.",
+    "count": 1
+  },
+  {
+    "id": "class",
+    "literal": "\\documentclass[11pt]{article}",
+    "basis": "Preserve the supplied article template."
+  }
+]

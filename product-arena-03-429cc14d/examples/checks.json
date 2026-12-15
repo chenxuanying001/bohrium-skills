@@ -1,0 +1,75 @@
+{
+  "script": "citations.py",
+  "expect": {
+    "manuscript.md": [
+      "Drift rose [1].",
+      "stable [2].",
+      "[1] B. Demo",
+      "[2] A. Example"
+    ],
+    "references.bib": [
+      "@article{a,",
+      "@article{b,"
+    ],
+    "crosswalk.json": [
+      "\"c\": \"a\""
+    ]
+  },
+  "faults": [
+    {
+      "set": [
+        [
+          [
+            "citations",
+            0,
+            "keys"
+          ],
+          [
+            "zzz"
+          ]
+        ]
+      ],
+      "detect": [
+        "unknown_reference",
+        "unmapped_marker"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "references",
+            2,
+            "year"
+          ],
+          2021
+        ]
+      ],
+      "detect": [
+        "doi_metadata_conflict",
+        "metadata_not_in_source"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "citations",
+            1,
+            "match"
+          ],
+          "[1]"
+        ]
+      ],
+      "detect": [
+        "ambiguous_span",
+        "unmapped_marker"
+      ]
+    }
+  ],
+  "prepare": [
+    [
+      "catalog"
+    ]
+  ]
+}

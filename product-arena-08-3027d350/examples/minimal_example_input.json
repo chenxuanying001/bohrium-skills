@@ -1,0 +1,33 @@
+{
+  "_comment": "SYNTHETIC ILLUSTRATIVE EXAMPLE INPUT ONLY — NOT A FORMAL EVALUATION CASE",
+  "case_id": "synthetic-demo-case-001",
+  "title": "Illustrative Dual-Column Kinetics Extraction Demo",
+  "pdf_path": "/app/work/demo_synthetic_paper.pdf",
+  "task_instruction": "Extract the reactor operating pressure, Table 1 Li+ binding affinity, Equation (1) rate expression, and report any unreadable or font-corrupted annotations with exact page and bounding-box provenance.",
+  "output_contract": {
+    "type": "object",
+    "required": [
+      "case_id",
+      "status",
+      "reactor_pressure",
+      "table1_li_mia",
+      "governing_equation",
+      "sources",
+      "uncertainty",
+      "change_records"
+    ],
+    "properties": {
+      "case_id": { "type": "string" },
+      "status": {
+        "type": "string",
+        "enum": ["success", "partial", "unverifiable", "rejected_encrypted"]
+      },
+      "reactor_pressure": { "type": "string" },
+      "table1_li_mia": { "type": "string" },
+      "governing_equation": { "type": "string" },
+      "sources": { "type": "array" },
+      "uncertainty": { "type": "array" },
+      "change_records": { "type": "array" }
+    }
+  }
+}

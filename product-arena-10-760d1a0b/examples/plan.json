@@ -1,0 +1,83 @@
+{
+  "relations": {
+    "uses": {
+      "from": "Study",
+      "to": "Method"
+    },
+    "measures": {
+      "from": "Method",
+      "to": "Metric"
+    }
+  },
+  "nodes": [
+    {
+      "id": "a",
+      "type": "Study",
+      "label": "Trial A",
+      "refs": [
+        "S00001"
+      ]
+    },
+    {
+      "id": "b",
+      "type": "Method",
+      "label": "Laser Scan",
+      "aliases": [
+        "LS"
+      ],
+      "merge_basis": "Full term followed by abbreviation in the trial report.",
+      "refs": [
+        "S00001",
+        "S00002"
+      ]
+    },
+    {
+      "id": "c",
+      "type": "Metric",
+      "label": "depth",
+      "refs": [
+        "S00002"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "source": "a",
+      "target": "b",
+      "relation": "uses",
+      "condition": "bench",
+      "polarity": "positive",
+      "support": "direct",
+      "basis": "The methods sentence names the instrument.",
+      "refs": [
+        "S00001"
+      ]
+    },
+    {
+      "source": "b",
+      "target": "c",
+      "relation": "measures",
+      "condition": "bench",
+      "polarity": "positive",
+      "support": "direct",
+      "basis": "The instrument definition specifies the metric.",
+      "refs": [
+        "S00002"
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "start": "Trial A",
+      "end": "depth",
+      "depth": 2
+    },
+    {
+      "start": "LS",
+      "incoming": true
+    },
+    {
+      "relation": "measures"
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+{
+  "script": "methods.py",
+  "expect": {
+    "methods.md": [
+      "0.02",
+      "seed 42.",
+      "A single split"
+    ],
+    "parameters.csv": [
+      "learning_rate,X,config,0.01",
+      "learning_rate,X,log,0.02"
+    ],
+    "lineage.json": [
+      "Runtime log for X"
+    ]
+  },
+  "faults": [
+    {
+      "set": [
+        [
+          [
+            "parameters",
+            0,
+            "decision"
+          ],
+          ""
+        ],
+        [
+          [
+            "parameters",
+            0,
+            "use"
+          ],
+          0
+        ]
+      ],
+      "detect": [
+        "unresolved_conflict",
+        "text_selection_mismatch"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "splits",
+            0,
+            "parts",
+            "train"
+          ],
+          7
+        ],
+        [
+          [
+            "passages",
+            2,
+            "scope"
+          ],
+          "Y"
+        ]
+      ],
+      "detect": [
+        "split_total_mismatch",
+        "wrong_run_scope"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "passages",
+            5,
+            "command"
+          ],
+          "python unseen.py"
+        ],
+        [
+          [
+            "passages",
+            0,
+            "depends_on"
+          ],
+          [
+            "later"
+          ]
+        ]
+      ],
+      "detect": [
+        "command_not_verbatim",
+        "step_order"
+      ]
+    }
+  ],
+  "prepare": [
+    [
+      "scan"
+    ]
+  ]
+}

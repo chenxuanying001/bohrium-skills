@@ -1,0 +1,2 @@
+Team B | Field testing | Synthetic Reports | 2021
+Field tests used 5 Hz outdoors only.

@@ -1,0 +1,86 @@
+{
+  "script": "argument.py",
+  "expect": {
+    "manuscript.md": [
+      "10 Hz [1]",
+      "5 Hz [2]",
+      "Within these studies",
+      "We fixed sampling"
+    ],
+    "claim_map.json": [
+      "\"premises\"",
+      "\"addresses\""
+    ]
+  },
+  "faults": [
+    {
+      "set": [
+        [
+          [
+            "claims",
+            3,
+            "premises"
+          ],
+          [
+            "c1"
+          ]
+        ],
+        [
+          [
+            "claims",
+            4,
+            "addresses"
+          ],
+          [
+            "x"
+          ]
+        ]
+      ],
+      "detect": [
+        "bad_gap_premise",
+        "unknown_gap"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "claims",
+            4,
+            "text"
+          ],
+          "We used 99 Hz."
+        ],
+        [
+          [
+            "works",
+            0,
+            "year"
+          ],
+          2018
+        ]
+      ],
+      "detect": [
+        "unlinked_number",
+        "check_metadata"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "claims",
+            2,
+            "text"
+          ],
+          "Field settings varied [@Z]."
+        ]
+      ],
+      "detect": [
+        "unknown_work",
+        "detached_citation"
+      ]
+    }
+  ],
+  "prepare": []
+}

@@ -1,0 +1,1 @@
+The indoor and outdoor protocol specifies sampling at 10 Hz in both settings.

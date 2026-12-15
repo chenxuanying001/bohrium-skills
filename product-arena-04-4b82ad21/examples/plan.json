@@ -1,0 +1,124 @@
+{
+  "works": [
+    {
+      "id": "A",
+      "title": "Indoor testing",
+      "author": "Team A",
+      "year": 2020,
+      "venue": "Synthetic Reports",
+      "refs": [
+        "S00001"
+      ]
+    },
+    {
+      "id": "B",
+      "title": "Field testing",
+      "author": "Team B",
+      "year": 2021,
+      "venue": "Synthetic Reports",
+      "refs": [
+        "S00003"
+      ]
+    }
+  ],
+  "claims": [
+    {
+      "id": "c1",
+      "role": "background",
+      "text": "Sampling rates vary across evaluation sites [@A][@B].",
+      "support": {
+        "A": {
+          "refs": [
+            "S00002"
+          ],
+          "basis": "Setting and sampling rate both stated."
+        },
+        "B": {
+          "refs": [
+            "S00004"
+          ],
+          "basis": "Outdoor measurements used another rate."
+        }
+      }
+    },
+    {
+      "id": "c2",
+      "role": "related",
+      "route": "bench",
+      "axis": "sampling rate",
+      "setting": "indoor",
+      "limitation": "No outdoor test",
+      "text": "Indoor work used 10 Hz [@A].",
+      "support": {
+        "A": {
+          "refs": [
+            "S00002"
+          ],
+          "basis": "Setting and sampling rate both stated."
+        }
+      }
+    },
+    {
+      "id": "c3",
+      "role": "related",
+      "route": "field",
+      "axis": "sampling rate",
+      "setting": "outdoor",
+      "limitation": "No indoor test",
+      "text": "The field protocol used 5 Hz [@B].",
+      "support": {
+        "B": {
+          "refs": [
+            "S00004"
+          ],
+          "basis": "Outdoor measurements used another rate."
+        }
+      }
+    },
+    {
+      "id": "g",
+      "role": "gap",
+      "text": "Within these studies, site and sampling rate vary together [@A][@B].",
+      "premises": [
+        "c2",
+        "c3"
+      ],
+      "boundary": "Only the two supplied records",
+      "inference": "The site comparison cannot isolate rate.",
+      "support": {
+        "A": {
+          "refs": [
+            "S00002"
+          ],
+          "basis": "Setting and sampling rate both stated."
+        },
+        "B": {
+          "refs": [
+            "S00004"
+          ],
+          "basis": "Outdoor measurements used another rate."
+        }
+      }
+    },
+    {
+      "id": "c4",
+      "role": "contribution",
+      "text": "We fixed sampling at 10 Hz in both settings.",
+      "addresses": [
+        "g"
+      ],
+      "own": [
+        "S00005"
+      ],
+      "verification": "Protocol, final line"
+    }
+  ],
+  "required_routes": [
+    "bench",
+    "field"
+  ],
+  "must_cite": [
+    "A",
+    "B"
+  ]
+}

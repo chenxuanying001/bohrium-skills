@@ -1,0 +1,2 @@
+Team A | Indoor testing | Synthetic Reports | 2020
+Indoor work used 10 Hz only under bench conditions.

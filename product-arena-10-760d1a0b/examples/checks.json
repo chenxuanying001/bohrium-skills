@@ -1,0 +1,130 @@
+{
+  "script": "graph.py",
+  "expect": {
+    "graph.graphml": [
+      "directed",
+      "Laser Scan"
+    ],
+    "queries.json": [
+      "\"state\": \"found\"",
+      "\"state\": \"filtered\"",
+      "S00002"
+    ],
+    "edges.csv": [
+      "a,uses,b",
+      "b,measures,c"
+    ]
+  },
+  "faults": [
+    {
+      "set": [
+        [
+          [
+            "edges",
+            0,
+            "source"
+          ],
+          "b"
+        ],
+        [
+          [
+            "edges",
+            0,
+            "target"
+          ],
+          "a"
+        ]
+      ],
+      "detect": [
+        "direction_or_type_mismatch"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "nodes",
+            1,
+            "aliases"
+          ],
+          [
+            "Missing Name"
+          ]
+        ]
+      ],
+      "detect": [
+        "unattested_name",
+        "dangling_endpoint"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "edges",
+            1,
+            "refs"
+          ],
+          [
+            "S00001"
+          ]
+        ]
+      ],
+      "detect": [
+        "missing_mention"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "edges"
+          ],
+          [
+            {
+              "source": "a",
+              "target": "b",
+              "relation": "uses",
+              "condition": "bench",
+              "polarity": "positive",
+              "support": "direct",
+              "basis": "The methods sentence names the instrument.",
+              "refs": [
+                "S00001"
+              ]
+            },
+            {
+              "source": "b",
+              "target": "c",
+              "relation": "measures",
+              "condition": "bench",
+              "polarity": "positive",
+              "support": "direct",
+              "basis": "The instrument definition specifies the metric.",
+              "refs": [
+                "S00002"
+              ]
+            },
+            {
+              "source": "b",
+              "target": "c",
+              "relation": "measures",
+              "condition": "bench",
+              "polarity": "negative",
+              "support": "direct",
+              "basis": "The instrument definition specifies the metric.",
+              "refs": [
+                "S00002"
+              ]
+            }
+          ]
+        ]
+      ],
+      "detect": [
+        "conflict_retained"
+      ],
+      "exit": 0
+    }
+  ],
+  "prepare": []
+}

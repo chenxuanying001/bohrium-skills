@@ -1,0 +1,2 @@
+Demo reports that drift rose.
+Example observed stable readings from both meters.

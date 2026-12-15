@@ -1,0 +1,73 @@
+{
+  "script": "polish.py",
+  "expect": {
+    "manuscript.md": [
+      "shows a signal lag of 8 ms [2]. This finding may depend",
+      "was not tested at 5 °C."
+    ],
+    "changes.csv": [
+      "agreement",
+      "clarity"
+    ]
+  },
+  "faults": [
+    {
+      "set": [
+        [
+          [
+            "rows",
+            0,
+            "after"
+          ],
+          "The sensor shows a delay of 9 s [5]."
+        ]
+      ],
+      "detect": [
+        "term_drift",
+        "changed_units",
+        "changed_citations"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "rows",
+            1,
+            "after"
+          ],
+          "This result depends on humidity."
+        ],
+        [
+          [
+            "rows",
+            2,
+            "after"
+          ],
+          "The sensor was tested at 5 °C."
+        ]
+      ],
+      "detect": [
+        "review_hedge",
+        "review_negation"
+      ],
+      "exit": 0
+    },
+    {
+      "set": [
+        [
+          [
+            "rows",
+            2,
+            "reason"
+          ],
+          ""
+        ]
+      ],
+      "detect": [
+        "missing_rationale"
+      ]
+    }
+  ],
+  "prepare": []
+}

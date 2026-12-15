@@ -1,0 +1,54 @@
+{
+  "papers": {
+    "lab": {
+      "title": "Room study",
+      "authors": [
+        "Example Team"
+      ],
+      "year": 2025,
+      "version": "v1",
+      "refs": [
+        "S00001"
+      ]
+    }
+  },
+  "claims": [
+    {
+      "paper": "lab",
+      "subject": "Method A",
+      "predicate": "higher_than",
+      "object": "Method B",
+      "condition": "indoor trials",
+      "text": "Method A scored 4 points higher than Method B indoors.",
+      "value": 4,
+      "unit": "points",
+      "polarity": "positive",
+      "modality": "observed",
+      "support": "direct",
+      "confidence": "high",
+      "basis": "Direct comparison specifies the setting, comparator and difference.",
+      "refs": [
+        {
+          "id": "S00002",
+          "quote": "In indoor trials, Method A scored 4 points higher than Method B."
+        }
+      ]
+    },
+    {
+      "paper": "lab",
+      "subject": "Method A",
+      "predicate": "no_difference",
+      "object": "Method B",
+      "condition": "outdoor trials",
+      "text": "Method A showed no difference from Method B outdoors.",
+      "polarity": "null",
+      "modality": "observed",
+      "support": "direct",
+      "confidence": "high",
+      "basis": "Explicit null result outdoors.",
+      "refs": [
+        "S00003"
+      ]
+    }
+  ]
+}

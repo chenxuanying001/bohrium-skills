@@ -1,0 +1,79 @@
+{
+  "script": "nanopub.py",
+  "expect": {
+    "claims.trig": [
+      "np:hasAssertion",
+      "np:hasProvenance",
+      "np:hasPublicationInfo",
+      "ex:polarity \"null\"",
+      "ex:exact"
+    ],
+    "review.md": [
+      "outdoor trials",
+      "indoor trials"
+    ]
+  },
+  "faults": [
+    {
+      "set": [
+        [
+          [
+            "claims",
+            0,
+            "refs"
+          ],
+          [
+            {
+              "id": "S00002",
+              "quote": "40 points higher"
+            }
+          ]
+        ]
+      ],
+      "detect": [
+        "quote_mismatch",
+        "unlinked_number"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "claims",
+            0,
+            "predicate"
+          ],
+          "unmapped"
+        ],
+        [
+          [
+            "papers",
+            "lab",
+            "year"
+          ],
+          2024
+        ]
+      ],
+      "detect": [
+        "metadata_mismatch",
+        "unknown_relation"
+      ]
+    },
+    {
+      "set": [
+        [
+          [
+            "claims",
+            1,
+            "object"
+          ],
+          "Method Z"
+        ]
+      ],
+      "detect": [
+        "endpoint_not_in_evidence"
+      ]
+    }
+  ],
+  "prepare": []
+}
