@@ -1,0 +1,106 @@
+{
+  "compose": true,
+  "language": "zh",
+  "required_parameters": [
+    "lr",
+    "seed"
+  ],
+  "recorded_run": {
+    "scope": "X",
+    "source": "S00003",
+    "keys": [
+      "lr",
+      "seed"
+    ],
+    "config_sources": [
+      "S00001",
+      "S00002"
+    ]
+  },
+  "passages": [
+    {
+      "id": "s",
+      "section": "steps",
+      "input": "原始表格的每一行",
+      "action": "去除空格并保存处理结果",
+      "output": "清理后的表格",
+      "refs": [
+        "S00005"
+      ]
+    },
+    {
+      "id": "h",
+      "section": "setup",
+      "environment": "CPU",
+      "refs": [
+        "S00003"
+      ]
+    },
+    {
+      "id": "p",
+      "section": "parameters"
+    },
+    {
+      "id": "d",
+      "section": "dataset"
+    },
+    {
+      "id": "c",
+      "section": "controls",
+      "baseline": "未经清理的输入",
+      "fixed": "数据划分与评价指标",
+      "varied": "去除空格前后的表现",
+      "refs": [
+        "S00006"
+      ]
+    },
+    {
+      "id": "r",
+      "section": "reproducibility",
+      "command": "python demo.py --seed 42",
+      "refs": [
+        "S00007"
+      ]
+    },
+    {
+      "id": "l",
+      "section": "limitations",
+      "condition": "只使用了一种数据划分",
+      "impact": "在其他划分下的表现仍需验证",
+      "refs": [
+        "S00008"
+      ]
+    }
+  ],
+  "splits": [
+    {
+      "dataset": "Sample set",
+      "version": "v1",
+      "parts": {
+        "train": 6,
+        "test": 4
+      },
+      "total": 10,
+      "refs": [
+        "S00004",
+        "S00009"
+      ],
+      "ids": {
+        "train": [
+          "r1",
+          "r2",
+          "r3",
+          "r4",
+          "r5",
+          "r6"
+        ],
+        "test": [
+          "r7",
+          "r8",
+          "r9",
+          "r10"
+        ]
+      }
+    }
+  ]
+}

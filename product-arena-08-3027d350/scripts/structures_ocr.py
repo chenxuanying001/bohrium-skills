@@ -284,6 +284,52 @@ def _render_table_html_and_markdown(
     return "\n".join(html_lines), "\n".join(md_lines), expanded
 
 
+def _heading_rows(part):
+    grid = part["grid_expanded"]
+    first = [c for c in part["cells"] if not c["row"]]
+    # Require spanning geometry and distinct non-numeric children, not simply two similar rows.
+    if len(grid) > 2 and any(c["col_span"] > 1 for c in first):
+        labels = [s.strip() for s in grid[1] if s and not s.startswith("↳(")]
+        if len(set(labels)) >= 2 and all(re.search(r"[^\W\d_]", s) and
+                not re.match(r"^[+−.\d-]", s) for s in labels):
+            return 2
+    return 1
+
+
+def _headers(part, count):
+    # Preserve case and unit prefixes. A space is not a unit conversion.
+    return [tuple(" ".join(v.split()) for v in row) for row in part["grid_expanded"][:count]]
+
+
+def _continuation_skip(first, nxt):
+    depth = _heading_rows(first)
+    a, b = _headers(first, depth), _headers(nxt, depth)
+    if a and a == b and any(a[0]):
+        return depth
+    # Headerless continued data must resemble the preceding numeric columns.
+    def signature(row):
+        return [bool(re.fullmatch(r"[<≥≤>±+\-−.\d][\d., ±eE+\-−%]*", s.strip())) for s in row]
+    grid = first["grid_expanded"]
+    if (a and b and a[0] != b[0] and nxt.get("is_continuation_part") and
+            first.get("table_number") and first["table_number"] == nxt.get("table_number") and
+            len(grid) > depth and any(signature(grid[-1])) and
+            signature(grid[-1]) == signature(b[0]) and not any(signature(a[0]))):
+        return 0
+    return None
+
+
+def _column_paths(part, depth):
+    paths = []
+    for column in zip(*_headers(part, depth)):
+        path = []
+        for val in column:
+            label = val[2:-1] if val.startswith("↳(") and val.endswith(")") else val
+            if label and (not path or path[-1] != label):
+                path.append(label)
+        paths.append(" / ".join(path))
+    return paths
+
+
 def extract_tables_from_pdf(
     pdf_path: Path,
     profile: dict[str, Any],
@@ -297,6 +343,7 @@ def extract_tables_from_pdf(
 
     fitz = get_pymupdf()
     tables: list[dict[str, Any]] = []
+    page_heights = {}
     table_bboxes_by_page: dict[int, list[list[float]]] = {}
     crops_dir = work_dir / "crops"
 
@@ -310,6 +357,7 @@ def extract_tables_from_pdf(
             p_num = int(pinfo["page"])
             printed_label = pinfo.get("printed_page_label")
             page = doc[p_idx]
+            page_heights[p_num] = float(page.rect.height)
             page_dict = page.get_text("dict")
             h_segs, v_segs = _extract_vector_segments(page)
             tboxes = _group_segments_into_table_boxes(h_segs, v_segs)
@@ -496,34 +544,46 @@ def extract_tables_from_pdf(
             n1 = t_nxt.get("table_number")
             conflicting_num = (n0 is not None and n1 is not None and n0 != n1)
             same_num = (n0 is not None and n0 == n1)
-            near_boundary = parts[-1]["bbox"][3] >= 650.0 and t_nxt["bbox"][1] <= 180.0
+            near_boundary = (parts[-1]["bbox"][3] >= 0.78 * page_heights.get(parts[-1]["page"], 840)
+                             and t_nxt["bbox"][1] <= 0.23 * page_heights.get(t_nxt["page"], 800))
             if same_cols and not conflicting_num and (t_nxt["is_continuation_part"] or (same_num and near_boundary)):
+                skip = _continuation_skip(parts[0], t_nxt)
+                if skip is None or (not same_num and not t_nxt.get("table_number")):
+                    note = f'Check table header, number and units: {parts[0]["table_id"]} / {t_nxt["table_id"]}'
+                    for item in (parts[0], t_nxt):
+                        if note not in item["warnings"]:
+                            item["warnings"].append(note)
+                    continue
                 parts.append(t_nxt)
                 used_indices.add(j)
 
         if len(parts) > 1:
-            header_row = parts[0]["grid_expanded"][0] if parts[0]["grid_expanded"] else []
+            depth = _heading_rows(parts[0])
+            headings = _column_paths(parts[0], depth)
+            skipped = {}
             combined_rows: list[dict[str, Any]] = []
             for p_idx_part, part in enumerate(parts):
+                skip = _continuation_skip(parts[0], part) if p_idx_part else 0
+                skipped[part["table_id"]] = skip
                 for r_idx, row_vals in enumerate(part["grid_expanded"]):
                     # Deduplicate repeated header row on continuation pages while recording provenance
-                    if p_idx_part > 0 and r_idx == 0 and row_vals == header_row:
+                    if r_idx < skip:
                         continue
                     combined_rows.append({
                         "source_table_id": part["table_id"],
                         "page": part["page"],
                         "printed_page_label": part["printed_page_label"],
                         "row_index_in_part": r_idx,
-                        "is_header": (p_idx_part == 0 and r_idx == 0),
+                        "is_header": (p_idx_part == 0 and r_idx < depth),
                         "values": row_vals,
                     })
 
             md_stitched: list[str] = []
             if combined_rows:
-                h_vals = [v.replace("|", "\\|") for v in combined_rows[0]["values"]]
+                h_vals = [v.replace("|", "\\|") for v in headings]
                 md_stitched.append("| " + " | ".join(h_vals) + " | Source Page |")
                 md_stitched.append("| " + " | ".join(["---"] * (len(h_vals) + 1)) + " |")
-                for cr in combined_rows[1:]:
+                for cr in combined_rows[depth:]:
                     r_vals = [v.replace("|", "\\|") for v in cr["values"]]
                     md_stitched.append("| " + " | ".join(r_vals) + f" | p.{cr['page']} |")
 
@@ -534,7 +594,9 @@ def extract_tables_from_pdf(
                 "member_table_ids": [p["table_id"] for p in parts],
                 "pages": [p["page"] for p in parts],
                 "n_cols": parts[0]["n_cols"],
-                "total_data_rows": max(0, len(combined_rows) - 1),
+                "header_depth": depth, "column_paths": headings,
+                "skipped_header_rows": skipped,
+                "total_data_rows": max(0, len(combined_rows) - depth),
                 "rows_with_provenance": combined_rows,
                 "markdown": "\n".join(md_stitched),
             })

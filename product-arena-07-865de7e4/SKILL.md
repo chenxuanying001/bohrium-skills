@@ -40,6 +40,10 @@ python -B "$S/texcheck.py" "$W/revision/main.tex" "$W/build-01" --before "$W/ori
 
 查看 build.json、logs 及 changes.diff。逐条核对错误、未定义引用、缺字、溢出与浮动体。结合日志上下文查找首个根因，修订后换 build-02 等空目录重新构建。如果基于 Tectonic 运行，只用现有缓存。没有指定引擎、模板或字体时明确说明阻碍和受影响文件。已生成 PDF 也要核对是否来自本次成功构建。不要把静态检查当成编译通过。
 
+检查 `build.json` 的 visited、依赖和日志，复核拆行的引用、子文档和示例代码。若 PyMuPDF 可用且编译成功，可从 `logs/pages.json` 读取每页的文本指纹和检查提示，在 `logs/pages/` 逐页查看。无文字层、未解标记和边界提示都要打开 PDF 判断。核查 `source` 与实际构建记录一致。
+
+若有原稿，逐条打开 `science_changes.md`，定位公式、表头和单元格，核对新旧行与原始依据。误改先修正。只把确需修改的条目写进 `$W/review.json`，数组元素如 `{"id":"本次差异的实际ID","basis":"要求出处、原值和修订依据"}`。给原构建命令增加 `--review "$W/review.json"` 并换新输出目录。修改内容或行位置会使旧确认失效。`build.json` 中 science_review.pending 应为 0，再核查 PDF。缺少依据时保留待核状态。随稿交付两份 science_changes 文件及所需依据。
+
 ## 交付
 
 1. 人工查看 compiled.pdf。把全页缩略图和公式、宽表、参考文献页放大抽查，首屏预览不能代替全文检查。对照原稿与修改清单逐项确认。主文件以外的模板、图片和文献也应在干净目录可用。

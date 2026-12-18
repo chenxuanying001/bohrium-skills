@@ -2,6 +2,9 @@
 import json, re
 from urllib.parse import quote
 from folio import *
+from locators import bind
+from claim_scope import paper_scope, candidates, audit_claim
+from evidence_scope import Scope, mentions
 
 RELATIONS={
     "uses":"agent or method → resource",
@@ -35,9 +38,9 @@ def iri(x):
 def serialize(row,paper):
     root=row["uid"]
     n,h,aa,pr,pi,s=[iri(root+k) for k in ("",":head",":assertion",":provenance",":publicationInfo",":statement")]
-    src=iri("source:"+paper["digest"])
-    subj=iri("entity:"+row["subject"])
-    obj=iri("entity:"+row["object"])
+    src=iri("source:"+paper["record_uid"])
+    subj=iri("entity:"+paper["record_uid"]+":"+row["subject"])
+    obj=iri("entity:"+paper["record_uid"]+":"+row["object"])
     pred=iri("relation:"+row["predicate"])
     head=[f"{n} a np:Nanopublication ; np:hasAssertion {aa} ; np:hasProvenance {pr} ; np:hasPublicationInfo {pi} ."]
     assertion=[f"{s} a rdf:Statement ; rdf:subject {subj} ; rdf:predicate {pred} ; rdf:object {obj} .",
@@ -47,18 +50,28 @@ def serialize(row,paper):
         if row.get(field) is not None:
             assertion.append(f"{s} ex:{field} {lit(row[field])} .")
     provenance=[f"{aa} prov:wasDerivedFrom {src} ; ex:evidenceType {lit(row['support'])} ; ex:confidence {lit(row['confidence'])} ; ex:justification {lit(row['basis'])} ."]
-    for field in ("title","year","version","authors","doi","file"):
+    for field in ("title","year","version","authors","doi","file","source_id"):
         if paper.get(field):
             provenance.append(f"{src} ex:{field} {lit(paper[field])} .")
+    provenance.append(f"{src} ex:sourceSha256 {lit(paper['digest'])} .")
+    for i,r in enumerate(paper["metadata_anchors"],1):
+        meta=iri(root+":m"+str(i))
+        provenance.append(f"{src} ex:metadataSelector {meta} .")
+        provenance.append(f"{meta} ex:part {lit(r['id'])} ; ex:metadataText {lit(r['quote'])} ; ex:file {lit(r['file'])} ; ex:start {r['start']} ; ex:end {r['end']} ; ex:sourceSha256 {lit(r['source_sha256'])} ; ex:location {lit(json.dumps(r['loc'],ensure_ascii=False,sort_keys=True))} .")
     for i,r in enumerate(row["anchors"],1):
         sel=iri(root+":e"+str(i))
         provenance.append(f"{aa} ex:selector {sel} .")
         provenance.append(f"{sel} prov:wasDerivedFrom {src} ; ex:part {lit(r['id'])} ; ex:exact {lit(r['quote'])} ; ex:start {r['start']} ; ex:end {r['end']} ; ex:location {lit(json.dumps(r['loc'],ensure_ascii=False,sort_keys=True))} .")
+        for field in ("file","source_id","paragraph_id"):
+            if r.get(field):
+                provenance.append(f"{sel} ex:{field} {lit(r[field])} .")
     info=[f"{n} dct:identifier {lit(root)} ; prov:wasGeneratedBy ex:localAssembly ; ex:sourceSha256 {lit(paper['digest'])} ."]
     return "\n".join(name+" {\n  "+"\n  ".join(lines)+"\n}" for name,lines in ((h,head),(aa,assertion),(pr,provenance),(pi,info)))+"\n\n"
 
 def build(a):
     p=a.p
+    a.src=Scope(a.src).enrich(a.src)
+    bind(a,list(p.get("papers",{}).values())+p.get("claims",[]))
     papers={}
     relationships=dict(RELATIONS)
     for rel,meaning in p.get("relations",{}).items():
@@ -67,10 +80,11 @@ def build(a):
         else:
             relationships[rel]=meaning
     for name,meta in p.get("papers",{}).items():
+        start=len(a.issues)
         refs=a.pins(name,meta.get("refs"))
         if not refs:
             continue
-        full=norm(" ".join(e["quote"] for e in refs)).casefold()
+
         ok=True
         for k in ("title","authors","year","version","doi"):
             val=meta.get(k)
@@ -79,15 +93,23 @@ def build(a):
                     a.issue(name,"metadata_missing",k,"review")
                 continue
             for token in val if isinstance(val,list) else [val]:
-                if key(token) not in full:
+                if not any(mentions(key(token),key(r["quote"])) for r in refs):
                     a.issue(name,"metadata_mismatch",k)
                     ok=False
         source=meta.get("file",refs[0]["file"])
         members=[r for r in a.src.values() if r["file"]==source]
+        article=paper_scope(a,name,meta,refs,source)
+        file_ids={x["source_id"] for x in members if x.get("source_id")}
+        if len(file_ids)>1 and not article:
+            a.issue(name,"ambiguous_paper_scope",sorted(file_ids))
         if not members:
             a.issue(name,"unknown_paper_file",source)
-        elif ok:
-            papers[name]={**meta,"metadata_anchors":refs,"digest":members[0]["source_sha256"],"file":source}
+        elif ok and not any(e["level"]=="error" for e in a.issues[start:]):
+            digest=members[0]["source_sha256"]
+            token=[digest,article,meta.get("doi"),meta.get("version"),meta.get("title"),meta.get("year")]
+            record_uid=sha(json.dumps(token,ensure_ascii=False,sort_keys=True))
+            papers[name]={**meta,"metadata_anchors":refs,"digest":digest,"file":source,"record_uid":record_uid,
+                          "source_id":article}
     ready,blocked,seen=[],[],{}
     for i,claim in enumerate(p.get("claims",[]),1):
         label=claim.get("id",str(i))
@@ -112,10 +134,9 @@ def build(a):
         if any(not isinstance(claim.get(f),str) for f in ("subject","object","text")):
             a.issue(label,"split_compound_claim")
         evidence=norm(" ".join(e["quote"] for e in pins))
-        for field in ("subject","object"):
-            alias=claim.get(field+"_mention",claim.get(field,""))
-            if key(alias) not in key(evidence):
-                a.issue(label,"endpoint_not_in_evidence",field)
+        from condition_link import match_condition
+        pins=match_condition(a,label,claim,pins)
+        audit_claim(a,label,claim,pins,paper)
         if len(re.findall(r"[。！？]|[.!?](?:\s|$)",str(claim.get("text",""))))>1:
             a.issue(label,"split_or_explain_compound",None,"review")
         if re.search(r"\b(no|not|without|non-significant)\b|未|无显著",evidence,re.I) and claim.get("polarity")=="positive":
@@ -126,19 +147,29 @@ def build(a):
         if any(e["level"]=="error" for e in a.issues[start:]):
             blocked.append(label)
             continue
-        identity=[paper["digest"]]+[claim.get(k) for k in ("subject","predicate","object","polarity","condition","modality","value","unit","comparator","population","time","support","text")]
+        identity=[paper["record_uid"]]+[claim.get(k) for k in ("subject","predicate","object","polarity","condition","modality","value","unit","comparator","population","time","support","text")]
         uid="np:"+sha(json.dumps(identity,ensure_ascii=False,sort_keys=True))
         if uid in seen:
             previous=seen[uid]
             for ev in pins:
                 if ev not in previous["anchors"]:
                     previous["anchors"].append(ev)
+            previous["refs"]=[{k:r[k] for k in ("id","quote","start")} for r in previous["anchors"]]
+            if previous["confidence"]!=claim.get("confidence"):
+                a.issue(label,"confidence_disagreement",uid,"review")
+                previous["confidence"]=min((previous["confidence"],claim["confidence"]),key=["low","medium","high"].index)
+            if previous["basis"]!=claim["basis"]:
+                previous["bases"]=sorted(set(previous.get("bases",[previous["basis"]])+[claim["basis"]]))
+                previous["basis"]=" / ".join(previous["bases"])
             a.changes.append({"id":label,"merged_into":uid,"reason":"identical qualified claim in same document"})
             continue
-        row={**claim,"uid":uid,"anchors":pins}
+        row={**claim,"uid":uid,"anchors":pins,"source_uid":paper["record_uid"]}
         ready.append(row)
         seen[uid]=row
         a.changes.append({"id":label,"uid":uid,"operation":"reified qualified assertion"})
+    for claim in ready:
+        claim["anchors"].sort(key=lambda r:(r["file"],r["id"],r["start"],r["end"]))
+        claim["refs"]=[{"id":r["id"],"quote":r["quote"],"start":r["start"]} for r in claim["anchors"]]
     if not ready:
         a.issue("claims","no_exportable_claim")
     save(a.out/"claims.json",{"papers":papers,"claims":ready,"vocabulary":relationships,"withheld":blocked})
@@ -146,10 +177,20 @@ def build(a):
     markdown=[]
     for c in ready:
         markdown.append("## "+c["text"]+"\n\n"+f"{c['subject']} → {c['predicate']} → {c['object']} · {c['polarity']} · {c['modality']} · {c['condition']}\n\n{c['support']} / {c['confidence']} · {c['basis']}")
+        paper=papers[c["paper"]]
+        markdown.append(" · ".join(str(x) for x in (c["uid"],paper["file"],paper.get("title"),
+                        paper.get("authors"),paper.get("year"),paper.get("version"),paper.get("doi")) if x))
         for ev in c["anchors"]:
             markdown.append(f"> {norm(ev['quote'])}\n\n{ev['file']} {ev['loc']} · {ev['id']} [{ev['start']},{ev['end']})")
     save(a.out/"review.md","\n\n".join(markdown)+"\n")
-    return a.done({"exported":len(ready),"withheld":blocked,"graphs":4*len(ready)},["claims.json","claims.trig","review.md"])
+    write_csv(a.out/"selectors.csv",["uid","paper","role","file","source_id","paragraph_id","selector","location","start","end","quote","sha256"],
+        [[c["uid"],c["paper"],role,pin["file"],pin.get("source_id",""),pin.get("paragraph_id",""),pin["id"],
+          json.dumps(pin["loc"],ensure_ascii=False),pin["start"],pin["end"],pin["quote"],pin["source_sha256"]]
+         for c in ready for role,items in (("evidence",c["anchors"]),("metadata",papers[c["paper"]]["metadata_anchors"])) for pin in items])
+    return a.done({"exported":len(ready),"withheld":blocked,"graphs":4*len(ready)},["claims.json","claims.trig","review.md","selectors.csv"])
 
 if __name__=="__main__":
-    run(build)
+    if sys.argv[1:2]==["candidates"]:
+        candidates(Path(sys.argv[2]))
+    else:
+        run(build)

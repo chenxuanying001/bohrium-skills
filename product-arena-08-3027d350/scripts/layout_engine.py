@@ -62,11 +62,11 @@ def _sanitize_garbled_text(text: str) -> str:
 def _extract_page_lines_pymupdf(
     page: Any,
     table_bboxes: list[list[float]],
-) -> tuple[list[dict[str, Any]], list[float]]:
-    """Extract positioned text lines and horizontal separator y-positions using PyMuPDF."""
+) -> tuple[list[dict[str, Any]], list[tuple[float, float, float]]]:
+    """Extract positioned lines and horizontal separator (left, right, y) coordinates using PyMuPDF."""
     raw = page.get_text("dict")
     lines_out: list[dict[str, Any]] = []
-    h_rules_y: list[float] = []
+    h_rules_y: list[tuple[float, float, float]] = []
 
     try:
         for d in page.get_drawings():
@@ -75,7 +75,7 @@ def _extract_page_lines_pymupdf(
                 w = float(r.x1 - r.x0)
                 h = float(r.y1 - r.y0)
                 if h <= 3.0 and 40.0 <= w <= 0.65 * float(page.rect.width):
-                    h_rules_y.append(float(r.y0))
+                    h_rules_y.append((round(r.x0, 1), round(r.x1, 1), round(r.y0, 1)))
     except Exception:
         pass
 
@@ -122,7 +122,7 @@ def _extract_page_lines_pymupdf(
 
     # Merge same-baseline split fragments (e.g., formula sub/superscripts or right-aligned eq numbers on same line)
     lines_out.sort(key=lambda item: (round(item["bbox"][1] / 4.0), item["bbox"][0]))
-    return lines_out, sorted(set(round(y, 1) for y in h_rules_y))
+    return lines_out, sorted(set(h_rules_y))
 
 
 def _extract_page_lines_fallback(
@@ -583,70 +583,50 @@ def extract_document_layout(
             else:
                 body_candidates.append(ln)
 
-        # 2. Separate bottom footnotes (below footnote rule in bottom 22% OR small-font marker lines in bottom 16%)
-        fn_rule_y = min([y for y in h_rules_y if y >= 0.76 * page_h], default=None)
-        main_lines: list[dict[str, Any]] = []
-        fn_lines: list[dict[str, Any]] = []
-        for ln in body_candidates:
-            y0 = ln["bbox"][1]
-            if fn_rule_y is not None and y0 >= fn_rule_y - 1.0:
-                fn_lines.append(ln)
-            elif y0 >= 0.84 * page_h and ln["font_size"] <= body_median * 0.90 and _FOOTNOTE_MARKER_RE.match(ln["text"]):
-                fn_lines.append(ln)
+        # Scope a short rule to the lines it actually heads. Keep each note in
+        # its original column and split vertically before joining text.
+        main_lines = []
+        groups = []
+        lanes = detect_column_gutters(body_candidates, page_w)
+        tails = {}
+        for ln in sorted(body_candidates, key=lambda x: (x["bbox"][1], x["bbox"][0])):
+            x0, y0, x1, y1 = ln["bbox"]
+            col = _assign_column(ln["bbox"], lanes)
+            small = ln["font_size"] <= body_median * .91
+            marker = bool(_FOOTNOTE_MARKER_RE.match(ln["text"]))
+            # A table border or a running divider is not enough to classify body text.
+            rule = any(0.76 * page_h <= ry and -1 <= y0 - ry <= 2.8 * body_median
+                       and min(x1, rx) - max(x0, lx) >= min(18, (x1 - x0) * .45)
+                       and lx - 16 <= x0 <= rx + 2
+                       for lx, rx, ry in h_rules_y)
+            last = tails.get(col)
+            if last and not marker and small:
+                prev = last[-1]
+                delta = y0 - prev["bbox"][3]
+                indent = x0 - last[0]["bbox"][0]
+                if (-.4 * body_median <= delta <= .85 * body_median
+                        and -18 <= indent <= 36 and abs(prev["font_size"] - ln["font_size"]) <= 1.6):
+                    last.append(ln)
+                    continue
+            if (rule and (small or marker)) or (y0 >= .84*page_h and small and marker):
+                group = [ln]
+                groups.append((col, group, rule, marker))
+                tails[col] = group
             else:
+                tails.pop(col, None)
                 main_lines.append(ln)
-
-        if fn_lines:
-            fn_lines.sort(key=lambda l: (l["bbox"][1], l["bbox"][0]))
-            cur_fn: list[dict[str, Any]] = []
-            for fl in fn_lines:
-                if cur_fn and (_FOOTNOTE_MARKER_RE.match(fl["text"]) or fl["bbox"][1] - cur_fn[-1]["bbox"][3] > 6.0):
-                    txt_fn, raw_fn = _join_lines_dehyphenate(cur_fn)
-                    footnotes_all.append({
-                        "doc_id": doc_id,
-                        "block_id": f"{doc_prefix}_p{p_num}_fn_{len(footnotes_all) + 1:02d}",
-                        "block_type": "footnote",
-                        "page": p_num,
-                        "pdf_page_index": p_idx,
-                        "printed_page_label": printed_label,
-                        "column": 0,
-                        "bbox": [
-                            min(x["bbox"][0] for x in cur_fn),
-                            min(x["bbox"][1] for x in cur_fn),
-                            max(x["bbox"][2] for x in cur_fn),
-                            max(x["bbox"][3] for x in cur_fn),
-                        ],
-                        "text": txt_fn,
-                        "raw_lines": raw_fn,
-                        "extractor": backend_name,
-                        "confidence": 0.96,
-                        "warnings": [],
-                    })
-                    cur_fn = [fl]
-                else:
-                    cur_fn.append(fl)
-            if cur_fn:
-                txt_fn, raw_fn = _join_lines_dehyphenate(cur_fn)
-                footnotes_all.append({
-                    "doc_id": doc_id,
-                    "block_id": f"{doc_prefix}_p{p_num}_fn_{len(footnotes_all) + 1:02d}",
-                    "block_type": "footnote",
-                    "page": p_num,
-                    "pdf_page_index": p_idx,
-                    "printed_page_label": printed_label,
-                    "column": 0,
-                    "bbox": [
-                        min(x["bbox"][0] for x in cur_fn),
-                        min(x["bbox"][1] for x in cur_fn),
-                        max(x["bbox"][2] for x in cur_fn),
-                        max(x["bbox"][3] for x in cur_fn),
-                    ],
-                    "text": txt_fn,
-                    "raw_lines": raw_fn,
-                    "extractor": backend_name,
-                    "confidence": 0.96,
-                    "warnings": [],
-                })
+        for col, group, rule, marker in sorted(groups, key=lambda x:(x[0], x[1][0]["bbox"][1])):
+            txt, raw = _join_lines_dehyphenate(group)
+            footnotes_all.append({
+                "doc_id": doc_id, "block_id": f"{doc_prefix}_p{p_num}_fn_{len(footnotes_all) + 1:02d}",
+                "block_type":"footnote", "page":p_num, "pdf_page_index":p_idx,
+                "printed_page_label":printed_label, "column":col,
+                "bbox":[fn(line["bbox"][i] for line in group) for i,fn in enumerate((min,min,max,max))],
+                "text":txt, "raw_lines":raw, "extractor":backend_name,
+                "confidence":.96 if marker and rule else .8,
+                "footnote_signals":{"local_rule":rule,"leading_marker":marker,"lines":len(group)},
+                "warnings":[] if marker and rule else ["verify_footnote_boundary"]
+            })
 
         # 3. Gutter projection + horizontal band partitioning around spanning lines
         gutters = detect_column_gutters(main_lines, page_w)

@@ -10,6 +10,32 @@ def doi(text):
     raw=re.sub(r"(?i)^\s*(?:doi\s*:\s*|https?://(?:dx\.)?doi\.org/)","",text).strip()
     return raw.casefold().rstrip(".,;")
 
+def doi_tokens(text):
+    # Lex the complete identifier so that e.g. suffix 123 cannot stand in for 1234.
+    for hit in re.finditer(r"(?i)(?<![A-Za-z0-9.])10\.\d{4,9}/[^\s{}\"<>\[\]]+",text):
+        value=doi(hit.group()).rstrip("，。；、")
+        while value.endswith(")") and value.count(")")>value.count("("):
+            value=value[:-1]
+        yield value
+
+def batches(rows,ext):
+    """Group a record by its source span, never by a shared publication year or venue."""
+    current=[]
+    for row in rows:
+        text=row["text"]
+        begin=re.match(r"^\s*TY\s+-",text) if ext==".ris" else re.match(r"^\s*@\w+\s*[{(]",text)
+        if begin and current:
+            yield current
+            current=[]
+        if ext!=".ris" and (not current and not begin or text.lstrip().startswith("%")):
+            continue
+        current.append(row)
+        if ext==".ris" and re.match(r"^\s*ER\s+-",text):
+            yield current
+            current=[]
+    if current:
+        yield current
+
 def bibtex(text):
     for item in re.split(r"(?m)(?=^\s*@\w+\s*[{(])",text):
         m=re.match(r"(?is)\s*@(\w+)\s*[{(]\s*([^,\s]+)\s*,",item)
@@ -75,13 +101,13 @@ def catalog(work):
         ext=Path(name).suffix.lower()
         txt="\n".join(r["text"] for r in rows)
         if ext in (".bib",".bibtex",".ris"):
-            parsed=ris(txt) if ext==".ris" else bibtex(txt)
-            for n,x in enumerate(parsed,1):
-                fields=[norm(v) for v in x.values() if len(str(v))>=4]
-                refs=[r["id"] for r in rows if any(f in r["text"] for f in fields)]
-                x.setdefault("id","R"+str(len(items)+1))
-                x.update(file=name,refs=refs)
-                items.append(x)
+            for batch in batches(rows,ext):
+                raw="\n".join(row["text"] for row in batch)
+                parsed=ris(raw) if ext==".ris" else bibtex(raw)
+                for x in parsed:
+                    x.setdefault("id","R"+str(len(items)+1))
+                    x.update(file=name,refs=[row["id"] for row in batch])
+                    items.append(x)
         elif ext==".json":
             group=defaultdict(dict)
             for r in rows:
@@ -97,10 +123,10 @@ def catalog(work):
                 obj=group[idx]
                 if field=="author" and ptr[-1] in ("family","given"):
                     obj.setdefault("_names",{}).setdefault(ptr[1],{})[ptr[-1]]=r["text"]
-                elif field=="issued" and ptr[-1]=="0":
+                elif field=="issued" and ptr[1:]==["date-parts","0","0"]:
                     obj["year"]=r["text"]
-                elif field in ("id","title","volume","page","DOI","container-title","year"):
-                    obj[{"DOI":"doi","container-title":"journal","page":"pages"}.get(field,field)]=r["text"]
+                elif field in ("id","title","volume","page","DOI","doi","issue","container-title","year","publisher","URL"):
+                    obj[{"DOI":"doi","container-title":"journal","page":"pages","URL":"url","issue":"number"}.get(field,field)]=r["text"]
                 else:
                     continue
                 obj.setdefault("refs",[]).append(r["id"])

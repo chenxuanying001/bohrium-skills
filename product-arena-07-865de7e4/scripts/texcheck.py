@@ -29,7 +29,32 @@ def files(root,main):
             yield rel.as_posix(),path
 
 def body(s):
-    return "\n".join(re.sub(r"(?<!\\)%.*","",x) for x in s.splitlines())
+    """Remove comments while preserving line numbers and escaped percent signs."""
+    keep=[]
+    for line in s.splitlines():
+        for pos in (m.start() for m in re.finditer("%",line)):
+            prefix=line[:pos]
+            if (len(prefix)-len(prefix.rstrip("\\")))%2==0:
+                line=prefix
+                break
+        keep.append(line)
+    return "\n".join(keep)
+
+def syntax(text):
+    """Mask literal examples. Join reference arguments without moving later diagnostics."""
+    def gaps(m):
+        return re.sub(r"[^\n]"," ",m.group())
+    text=re.sub(r"\\verb\*?([^A-Za-z\s]).*?\1",gaps,text)
+    text=body(text)
+    text=re.sub(r"\\begin\s*\{(verbatim\*?|Verbatim|lstlisting)\}.*?\\end\s*\{\1\}",gaps,text,flags=re.S)
+    cmd=r'\\(?:(?:[cC]|eq|auto|page|name|v|V)?ref|[a-zA-Z]*cite\w*|label|bibitem|input|include|includegraphics|bibliography|addbibresource|usepackage|RequirePackage|begin|end)\*?'
+    pattern=cmd+r'\s*(?:\[[^\]]*\]\s*){0,2}\{[^{}]*\}'
+    def one(m):
+        s=m.group()
+        if "\n" not in s:
+            return s
+        return re.sub(r"\s*\n\s*"," ",s)+"\n"*s.count("\n")
+    return re.sub(pattern,one,text)
 
 def diagnostics(text):
     kinds={"missing_file":r"file .+ not found|could not open|not loadable|can't find file|I couldn't open",
@@ -39,7 +64,7 @@ def diagnostics(text):
            "reference":r"undefined references?|reference .+ undefined|multiply defined|label\(s\) may have changed",
            "citation":r"undefined citations?|citation .+ undefined|please .*(bibtex|biber)|didn't find a database entry",
            "layout":r"overfull \\[hv]box|float too large|too many unprocessed floats",
-           "font":r"missing character|font .+ not found|font shape .+ undefined",
+           "font":r"could not locate a virtual/physical font|unable to generate PK font|missing character|font .+ not found|font shape .+ undefined",
            "error":r"^!|^error:|:\d+:\s*(?:LaTeX Error|Package .* Error|Undefined control)"}
     lines=text.splitlines()
     seen=set()
@@ -68,7 +93,8 @@ def lint(directory,main,checks):
         if name not in allfiles:
             flag("missing_file",name,None,"no such source")
             continue
-        doc=body(allfiles[name].read_text(encoding="utf-8-sig",errors="replace"))
+        raw_doc=allfiles[name].read_text(encoding="utf-8-sig",errors="replace")
+        doc=syntax(raw_doc)
         if "\ufffd" in doc:
             flag("encoding",name,None,"inspect byte encoding","review")
         joined.append(doc)
@@ -76,7 +102,7 @@ def lint(directory,main,checks):
         for n,line in enumerate(doc.splitlines(),1):
             if re.search(r"\\(?:write18|immediate\s*\\write18|directlua|ShellEscape|openout|openin|usepackage\{minted\})",line):
                 flag("manual_review_before_build",name,n,"check nonstandard I/O, compile only in an isolated environment")
-            for op,env in re.findall(r"\\(begin|end)\{([^}]+)\}",line):
+            for op,env in re.findall(r"\\(begin|end)\s*\{([^}]+)\}",line):
                 if op=="begin":
                     stack.append((env,n))
                 elif stack and stack[-1][0]==env:
@@ -84,13 +110,13 @@ def lint(directory,main,checks):
                 else:
                     flag("environment_closure",name,n,env,"review")
             for label in re.findall(r"\\label\s*\{([^}]+)\}",line):
-                labels[label].append([name,n])
-            for group in re.findall(r"\\(?:[cC]|eq|auto|page|name)?ref\*?\s*\{([^}]+)\}",line):
-                refs.extend((x.strip(),name,n) for x in group.split(","))
+                labels[label.strip()].append([name,n])
+            for group in re.findall(r"\\(?:[cC]|eq|auto|page|name|v|V)?ref\*?\s*\{([^}]+)\}",line):
+                refs.extend((x.strip(),name,n) for x in group.split(",") if x.strip())
             for group in re.findall(r"\\(?:[a-zA-Z]*cite\w*|nocite)\*?(?:\s*\[[^\]]*\]){0,2}\s*\{([^}]+)\}",line):
                 citations.extend((x.strip(),name,n) for x in group.split(",") if x.strip()!="*")
-            keys.update(re.findall(r"\\bibitem(?:\[[^\]]+\])?\{([^}]+)\}",line))
-            for group in re.findall(r"\\(?:usepackage|RequirePackage)(?:\[[^\]]+\])?\{([^}]+)\}",line):
+            keys.update(re.findall(r"\\bibitem\s*(?:\[[^\]]+\])?\s*\{([^}]+)\}",line))
+            for group in re.findall(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]+\])?\s*\{([^}]+)\}",line):
                 packages.extend(x.strip() for x in group.split(","))
             for cmd,raw in re.findall(r"\\(input|include|includegraphics|bibliography|addbibresource)\*?\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}",line):
                 for target in raw.split(","):
@@ -135,8 +161,15 @@ def lint(directory,main,checks):
             flag("undefined_citation",name,n,k)
     for row in checks:
         phrase=row["literal"]
-        source=safe_file(directory,row["file"]).read_text(encoding="utf-8-sig") if row.get("file") else joined
-        count=body(source).count(phrase)
+        source=joined
+        if row.get("file"):
+            name=row["file"]
+            if name not in seen or name not in allfiles:
+                flag("check_file_not_active",name,None,row["id"])
+                source=""
+            else:
+                source=syntax(allfiles[name].read_text(encoding="utf-8-sig",errors="replace"))
+        count=source.count(phrase)
         wanted=row.get("count")
         ok=(count==wanted if wanted is not None else count>0)
         required[row["id"]]={"literal":phrase,"count":count,"ok":ok,"basis":row.get("basis")}
@@ -194,15 +227,46 @@ def compile_project(engine,main,cwd,logs,timeout):
             if ext!=".fls":
                 last+="\n"+path.read_text(encoding="utf8",errors="replace")
     report=list(diagnostics(last or out))
+    if not ok and last:
+        report.extend(d for d in diagnostics(out) if d["diagnostic"] not in {z["diagnostic"] for z in report})
     document=cwd/(base+".pdf")
     good=bool(ok and document.is_file() and document.read_bytes().startswith(b"%PDF-"))
     return {"engine":engine,"version":version,"commands":commands,"compiled":good,"diagnostics":report,"pdf":document if good else None}
+
+def inspect_pdf(parsed,out,logs,fitz):
+    """Read every generated page. Keep small previews and flag unverified output."""
+    pages=[]
+    for i,page in enumerate(parsed,1):
+        box=page.rect
+        text=page.get_text()
+        warnings=[]
+        lines=page.get_text("blocks")
+        if not text.strip():
+            warnings.append("no_text_layer")
+        if "\ufffd" in text or re.search(r"\(cid:\d+\)",text):
+            warnings.append("verify_glyphs")
+        if any(b[0]<-1 or b[1]<-1 or b[2]>box.width+1 or b[3]>box.height+1 for b in lines):
+            warnings.append("verify_page_bounds")
+        if re.search(r"\?\?|\[\?\]",text):
+            warnings.append("verify_unresolved_markers")
+        height_limit=min(1.35,1150/max(box.height,box.width,1))
+        pic=page.get_pixmap(matrix=fitz.Matrix(height_limit,height_limit),alpha=False)
+        dest=logs/"pages"/("page-%03d.png"%i)
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        pic.save(str(dest))
+        if i==1:
+            shutil.copyfile(dest,out/"preview.png")
+        pages.append({"page":i,"characters":len(text.strip()),"preview":dest.relative_to(out).as_posix(),
+                      "text_sha256":sha(text),"warnings":warnings})
+    save(logs/"pages.json",pages)
+    return pages
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("main",type=Path,help="main .tex file at root of a reviewed project copy")
     ap.add_argument("out",type=Path,help="a separate empty directory for this build")
     ap.add_argument("--before",type=Path)
+    ap.add_argument("--review",type=Path,help="approved changes as a JSON list of id and basis")
     ap.add_argument("--checks",type=Path,help="array of id,literal,basis and optional count or file")
     ap.add_argument("--engine",choices=["none","auto","tectonic","xelatex","pdflatex","lualatex"],default="none")
     ap.add_argument("--timeout",type=int,default=75)
@@ -240,6 +304,24 @@ def main():
     checks=load(args.checks) if args.checks else []
     static=lint(project,main,checks)
     result={"entry":main,"manifest":manifest,"static":static,"compiled":False,"status":"static_only","commands":[],"diagnostics":[]}
+    if args.before:
+        import science
+        def collect(directory,info):
+            changes={}
+            for name in info["visited"]:
+                if Path(name).suffix.lower() not in {".tex",".ltx",".table",".pdf_tex"}: continue
+                file=safe_file(directory,name)
+                if file.is_file():
+                    text=syntax(file.read_text(encoding="utf-8-sig",errors="replace"))
+                    changes.update(science.scan(name,text))
+            return changes
+        old=collect(args.before,lint(args.before,main,[]))
+        evidence=science.compare(old,collect(project,static),load(args.review) if args.review else [])
+        result["science_review"]={k:v for k,v in evidence.items() if k!="changes"}
+        result["science_review"]["count"]=len(evidence["changes"])
+        save(out/"science_changes.json",evidence)
+        save(out/"science_changes.md",science.markdown(evidence))
+        result["science_review"]["sha256"]=sha((out/"science_changes.json").read_bytes())
     save(out/"build.json",result)
     blocked=any(f["code"] in ("nonlocal_dependency","manual_review_before_build") for f in static["findings"])
     engine=args.engine
@@ -261,8 +343,10 @@ def main():
                     with fitz.open(target) as parsed:
                         report["pages"]=len(parsed)
                         save(logs/"text.txt","\n\f\n".join(p.get_text() for p in parsed))
-                        if len(parsed):
-                            parsed[0].get_pixmap(matrix=fitz.Matrix(1.4,1.4)).save(str(out/"preview.png"))
+                        report["page_checks"]=inspect_pdf(parsed,out,logs,fitz)
+                        for page in report["page_checks"]:
+                            for issue in page["warnings"]:
+                                report["diagnostics"].append({"class":"layout","page":page["page"],"diagnostic":issue,"preview":page["preview"]})
                 except Exception as e:
                     report["preview_note"]=str(e)
             result.update(report)
@@ -271,11 +355,11 @@ def main():
         result["status"]="review_before_compile"
     errors=[x for x in static["findings"] if x["level"]=="error"]
     errors.extend(x for x in result["diagnostics"] if x["class"] not in ("layout",))
-    if errors or result["diagnostics"] or static["findings"]:
+    if result.get("science_review",{}).get("pending") or errors or result["diagnostics"] or static["findings"] or result.get("preview_note"):
         if result["compiled"]:
             result["status"]="compiled_needs_review"
     save(out/"build.json",result)
-    print(json.dumps({"state":result["status"],"files":len(manifest),"static_flags":len(static["findings"]),"diagnostics":len(result["diagnostics"]),"pages":result.get("pages")},ensure_ascii=False))
+    print(json.dumps({"state":result["status"],"science_pending":result.get("science_review",{}).get("pending"),"files":len(manifest),"static_flags":len(static["findings"]),"diagnostics":len(result["diagnostics"]),"pages":result.get("pages")},ensure_ascii=False))
     return 2 if errors or (args.engine!="none" and not result["compiled"]) else 0
 
 if __name__=="__main__":

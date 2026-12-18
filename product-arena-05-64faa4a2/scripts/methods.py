@@ -1,28 +1,11 @@
-"""Build an experiment ledger without executing supplied scripts or commands."""
+"""Reconcile recorded experiments with manuscript claims without executing input scripts."""
 import re,sys
 from collections import defaultdict
-from decimal import Decimal,InvalidOperation
 from folio import *
-
-ALIASES={"lr":"learning_rate","learningrate":"learning_rate","eta":"learning_rate","bs":"batch_size",
-         "batch":"batch_size","random_seed":"seed","num_epochs":"epochs","n_epochs":"epochs","epoch_count":"epochs",
-         "eval_batch_size":"eval_batch_size","optimizer_name":"optimizer"}
+from bindings import field,equivalent,numeric,text_has,check_numbers,verify_pair,check_splits
 CORE=["steps","setup","parameters","dataset","controls","reproducibility","limitations"]
-def field(s):
-    k=key(s).strip("-").replace("-","_").replace(" ","_")
-    return ALIASES.get(k,k)
 
-def numeric(x):
-    try:
-        y=Decimal(str(x))
-        return y if y.is_finite() else None
-    except (ValueError,InvalidOperation,TypeError):
-        return None
-
-def equivalent(a,b):
-    return norm(a)==norm(b) or (numeric(a) is not None and numeric(a)==numeric(b))
-
-def find(work):
+def find(work,emit=True):
     found=[]
     def add(r,name,value,kind):
         found.append({"key":field(name),"literal":str(value),"original_key":name,"kind":kind,"sid":r["id"],"file":r["file"],"loc":r["loc"]})
@@ -30,7 +13,7 @@ def find(work):
         f=r["file"]
         ext=Path(f).suffix.lower()
         text=r["text"]
-        kind=("log" if ext in (".out",".log") else "code" if ext in (".py",".r",".sh",".jl") else "config" if ext in (".json",".yaml",".yml",".ini",".cfg",".toml") else "notes")
+        kind=("log" if f.lower().endswith((".out",".log",".log.txt",".out.txt")) else "code" if ext in (".py",".r",".sh",".jl") else "config" if ext in (".json",".yaml",".yml",".ini",".cfg",".toml") else "notes")
         if "pointer" in r["loc"] and not f.endswith("ipynb"):
             add(r,r["loc"]["pointer"].split("/")[-1],text,kind)
         else:
@@ -43,19 +26,107 @@ def find(work):
         groups[candidate["key"]].append(candidate)
     conflicts={k:v for k,v in groups.items() if any(not equivalent(x["literal"],v[0]["literal"]) for x in v)}
     save(Path(work)/"parameters.json",{"candidates":found,"possible_conflicts":conflicts})
-    print(json.dumps({"candidate_values":len(found),"check_keys":list(conflicts)},ensure_ascii=False))
+    if emit:
+        print(json.dumps({"candidate_values":len(found),"check_keys":list(conflicts)},ensure_ascii=False))
     return found
+
+def overlap_check(a,split,pins,questions):
+    dataset=split["dataset"]
+    parts=split.get("parts",{})
+    info={}
+    for level,key_ in [("sample","ids"),("group","group_ids")]:
+        buckets=split.get(key_,{})
+        details={"available":sorted(buckets),"coverage":"absent","overlap":[]}
+        info[level]=details
+        if not buckets:
+            if level=="sample":
+                questions.append(f"{dataset} 未提供逐条样本标识，暂不能验证集合独立性。请补充各分组清单或划分脚本及对应的运行记录。")
+                a.issue(dataset,"split_ids_unavailable",list(parts),"review")
+            continue
+        details["coverage"]="complete" if set(parts)==set(buckets) else "partial"
+        if details["coverage"]=="partial":
+            a.issue(dataset,"split_identifier_coverage",{"kind":level,"given":list(buckets),"expected":list(parts)},"review")
+            questions.append(f"{dataset} 的 {level} 标识未逐分组覆盖，请核对划分名称。")
+        seen={}
+        no_source=[]
+        source=" ".join(pin["quote"] for pin in pins)
+        tokens=set(re.findall(r"[A-Za-z0-9_.-]+",source))
+        for phase,identifiers in buckets.items():
+            if not isinstance(identifiers,list):
+                a.issue(dataset,"expected_identifier_list",phase)
+                continue
+            if phase in parts and len(identifiers)!=numeric(parts[phase]):
+                a.issue(dataset,"split_size_mismatch",{"kind":level,"phase":phase})
+            for idx in identifiers:
+                if not isinstance(idx,(str,int)) or type(idx)==bool or not str(idx).strip():
+                    a.issue(dataset,"missing_identifier",phase)
+                    continue
+                label=str(idx).strip()
+                if label in seen and (level=="sample" or seen[label]!=phase):
+                    details["overlap"].append({"id":label,"from":seen[label],"to":phase})
+                if label not in tokens and not text_has(label,source):
+                    no_source.append(label)
+                seen[label]=phase
+        if details["overlap"]:
+            a.issue(dataset,"split_overlap" if level=="sample" else "group_leakage",details["overlap"][:10])
+            questions.append(f"{dataset} 的 {level} 标识出现重复，请对照样本清单确认是否需要重新划分。")
+        if no_source:
+            a.issue(dataset,"unverified_identifiers",{"kind":level,"examples":no_source[:8]},"review")
+    return info
+
+def replication(answers,checks,observations,questions):
+    lines=["# 方法与实验复核清单","","以下内容仅复述已标记材料。脚本不执行命令，候选值及异常需回查原始记录。",""]
+    for row in answers:
+        section=row["section"]
+        refs=", ".join(dict.fromkeys(e["id"] for e in row["sources"]))
+        lines.extend([f"## {row['id']}　{section}","","原文位置　"+(refs or "待补证据"),""])
+        if section=="steps":
+            dep=", ".join(map(str,row.get("depends_on",[])))
+            if dep:
+                lines.append("先完成　"+dep)
+            lines.append(f"- 输入　{row.get('input','?')}\n- 操作　{row.get('action','?')}\n- 输出　{row.get('output','?')}")
+        elif section=="controls":
+            lines.append(f"- 比较对象　{row.get('baseline','?')}\n- 保持一致　{row.get('fixed','?')}\n- 改变条件　{row.get('varied','?')}")
+        else:
+            lines.append(row["text"])
+        for k in row.get("parameters",[]):
+            rec=observations.get(field(k),{})
+            chosen=rec.get("selected")
+            if chosen:
+                lines.append(f"- {k}　{chosen.get('value','?')} {chosen.get('unit','')}　{chosen.get('scope','?')}　{chosen.get('kind','?')}")
+                if rec.get("decision"):
+                    lines.append(f"  取舍依据　{rec['decision']}")
+        if row.get("command"):
+            lines.extend(["","    "+str(row["command"]).replace("\n","\n    ")])
+        lines.append("")
+    for q in checks:
+        lines.extend([f"## {q['dataset']}　{q.get('version','?')}",""])
+        for label,quantity in q["parts"].items():
+            lines.append(f"- {label}　{quantity}")
+        for key_,desc in [("sample","样本"),("group","组别")]:
+            cov=q["id_check"][key_]
+            text={"complete":"已提供各组","partial":"部分提供","absent":"未提供"}[cov["coverage"]]
+            if cov["available"]:
+                text+=f"，发现 {len(cov['overlap'])} 条重叠记录"
+            lines.append(f"- {desc}标识　{text}")
+        lines.append("")
+    if questions:
+        lines.extend(["## 待作者确认","",*["- "+q for q in questions]])
+    return "\n".join(lines)+"\n"
 
 def build(a):
     p=a.p
-    scan=a.work/"parameters.json"
-    candidates=load(scan)["candidates"] if scan.is_file() else []
+    # Always index the same evidence snapshot as the manuscript, even after a re-index.
+    candidates=find(a.work,emit=False)
+    from drafting import bind_run,compose
+    bind_run(a,candidates)
     observations={}
-    conflicts,questions,answers=[],[],[]
+    conflicts,questions,answers,checks=[],[],[],[]
     rows=[]
     requested=p.get("required_parameters",[])
     for x in p.get("parameters",[]):
         name=field(x["key"])
+        source_key=field(x.get("source_key",name))
         if name in observations:
             a.issue(name,"duplicate_parameter_id")
         entries=x.get("observations",[])
@@ -63,16 +134,17 @@ def build(a):
         evidence=[]
         by_scope=defaultdict(list)
         for o in entries:
-            a.fields(name,o,"source scope kind")
+            a.fields(name,o,"value source scope kind")
             anchors=a.pins(name,o.get("source"))
             literal=str(o.get("value",""))
-            if not literal or not any(re.search(r"(?<![\w.])"+re.escape(literal)+r"(?!\w|\.\d)",e["quote"]) or e["quote"]==literal for e in anchors):
+            if not literal or not any(text_has(literal,e["quote"]) or e["quote"]==literal for e in anchors):
                 a.issue(name,"observation_value_mismatch",literal)
+            verify_pair(a,name,source_key,o,anchors)
             evidence+=anchors
             by_scope[o.get("scope","")].append(o)
-            rows.append([name,o.get("scope"),o.get("kind"),literal,o.get("unit",""),",".join(e["id"] for e in anchors),o is entries[choice] if type(choice)==int and 0<=choice<len(entries) else False,x.get("decision","")])
+            rows.append([name,o.get("scope"),o.get("kind"),literal,o.get("unit",""),",".join(e["id"] for e in anchors),o is entries[choice] if type(choice)==int and 0<=choice<len(entries) else False,x.get("decision",""),source_key])
         for scope,values in by_scope.items():
-            if len(values)>1 and any(not equivalent(v["value"],values[0]["value"]) or v.get("unit","")!=values[0].get("unit","") for v in values[1:]):
+            if len(values)>1 and any(not equivalent(v.get("value"),values[0].get("value")) or v.get("unit","")!=values[0].get("unit","") for v in values[1:]):
                 conflicts.append({"key":name,"scope":scope,"records":values,"decision":x.get("decision"),"selected_index":choice})
                 if not x.get("decision"):
                     a.issue(name,"unresolved_conflict",scope)
@@ -81,18 +153,21 @@ def build(a):
             selected=entries[choice]
             if selected.get("kind") in ("default","code","plan") and x.get("observed"):
                 a.issue(name,"default_not_execution")
+            if selected.get("kind") in ("config","command") and x.get("observed") and not x.get("decision"):
+                a.issue(name,"confirm_execution",selected.get("kind"),"review")
+                questions.append(f"请核对 {name} 的运行日志，或说明配置如何与对应实际运行关联。")
             if len(entries)>1 and not x.get("decision"):
                 a.issue(name,"selection_needs_reason")
         else:
             selected=None
             a.issue(name,"missing_effective_value",x.get("question"),"review")
             questions.append(x.get("question") or "Confirm "+name+" and its run, unit and source.")
-        observations[name]={"entries":entries,"selected":selected,"evidence":evidence,"decision":x.get("decision")}
+        observations[name]={"source_key":source_key,"entries":entries,"selected":selected,"evidence":evidence,"decision":x.get("decision")}
         a.changes.append({"key":name,"choice":choice,"basis":x.get("decision"),"operation":"retain_candidates"})
     for k,v in observations.items():
-        observed={ev["id"] for ev in v["evidence"]}
-        other=[c for c in candidates if c["key"]==k and c["sid"] not in observed and not any(equivalent(c["literal"],o["value"]) for o in v["entries"])]
-        if other and k not in p.get("excluded_candidates",{}):
+        observed={ev["id"] for z in observations.values() if z["source_key"]==v["source_key"] for ev in z["evidence"]}
+        other=[c for c in candidates if c["key"]==v["source_key"] and c["sid"] not in observed and not any(equivalent(c["literal"],o.get("value")) for o in v["entries"])]
+        if other and not p.get("excluded_candidates",{}).get(k):
             a.issue(k,"unreviewed_source_value",other,"review")
             questions.append("Check other runs or defaults for "+k+" at "+", ".join(x["sid"] for x in other)+".")
     for k in requested:
@@ -107,20 +182,22 @@ def build(a):
         values=[numeric(x) for x in parts.values()]
         if None in values or any(v<0 for v in values) or numeric(split.get("total"))!=sum(values):
             a.issue(name,"split_total_mismatch",parts)
-        a.numbers(name," ".join(map(str,[*parts.values(),split.get("total","")])),pins)
-        buckets=split.get("ids",{})
-        seen=set()
-        for phase,identifiers in buckets.items():
-            if seen.intersection(identifiers) or len(identifiers)!=len(set(identifiers)):
-                a.issue(name,"split_overlap",phase)
-            if phase in parts and len(identifiers)!=numeric(parts[phase]):
-                a.issue(name,"split_size_mismatch",phase)
-            seen.update(identifiers)
+        check_numbers(a,name," ".join(map(str,[*parts.values(),split.get("total","")])),pins)
+        if split.get("version") and not any(text_has(split["version"],pin["quote"]) for pin in pins):
+            a.issue(name,"check_dataset_version",split["version"],"review")
+        by_phase=check_splits(a,name,parts,pins)
+        verify=overlap_check(a,{**split,"dataset":name},pins,questions)
+        checks.append({**split,"dataset":name,"parts":parts,"anchors":pins,"source_counts":by_phase,"id_check":verify})
+    generated=compose(a,observations,checks)
     sections=defaultdict(list)
     used=set()
+    seen_passages=set()
     step_ids=[]
     for row in p.get("passages",[]):
         item=row["id"]
+        if item in seen_passages:
+            a.issue(item,"duplicate_passage_id")
+        seen_passages.add(item)
         a.fields(item,row,"section text")
         section=row.get("section","unknown")
         missing=row.get("missing")
@@ -130,19 +207,23 @@ def build(a):
             a.issue(item,"missing_material",missing,"review")
             questions.append(str(missing))
         for raw in row.get("parameters",[]):
-            k=field(raw); used.add(k)
+            k=field(raw)
+            used.add(k)
             o=observations.get(k,{})
             selected=o.get("selected")
             if not selected:
                 a.issue(item,"unknown_or_unresolved_parameter",k)
                 continue
-            support=a.pins(item,selected["source"])
+            support=a.pins(item,selected.get("source"))
             chosen.extend(support)
-            if row.get("scope") and row["scope"]!=selected["scope"]:
+            if row.get("scope") and row["scope"]!=selected.get("scope"):
                 a.issue(item,"wrong_run_scope",k)
-            value=str(selected["value"])
-            if not re.search(r"(?<![\w.])"+re.escape(value)+r"(?!\w|\.\d)",row["text"]):
+            value=str(selected.get("value",""))
+            if missing:
+                continue
+            if not text_has(value,row.get("text","")):
                 a.issue(item,"text_selection_mismatch",{"key":k,"value":value})
+            verify_pair(a,item,o["source_key"],selected,support,row.get("text",""))
         if section=="steps":
             a.fields(item,row,"input action output")
             for dep in row.get("depends_on",[]):
@@ -151,12 +232,16 @@ def build(a):
             step_ids.append(item)
         if section=="controls":
             a.fields(item,row,"baseline fixed varied")
+        if section=="dataset" and not missing:
+            for split in checks:
+                if (row.get("dataset")==split["dataset"] or (not row.get("dataset") and len(checks)==1)):
+                    check_splits(a,item,split["parts"],pins,row.get("text",""))
         if section=="reproducibility" and row.get("command"):
             if not any(row["command"] in e["quote"] for e in pins):
                 a.issue(item,"command_not_verbatim")
         if not missing:
-            a.numbers(item,row.get("text",""),pins+chosen)
-        detail={**row,"sources":pins+chosen}
+            check_numbers(a,item,row.get("text",""),pins+chosen)
+        detail={**row,"section":section,"text":row.get("text",""),"sources":pins+chosen}
         answers.append(detail)
         sections[section].append(detail)
         a.changes.append({"id":item,"operation":"link_paragraph","refs":[t["id"] for t in detail["sources"]]})
@@ -164,23 +249,29 @@ def build(a):
         if not sections.get(name):
             a.issue(name,"missing_section")
             questions.append("Supply or mark missing the information for "+name+".")
-    for k in observations.keys()-used:
+    for k in sorted(observations.keys()-used):
         a.issue(k,"parameter_only_in_table",None,"review")
     body=[]
-    for k in p.get("order",list(sections)):
+    order=p.get("order",list(sections))
+    if set(order)!=set(sections) or len(order)!=len(set(order)):
+        a.issue("order","omitted_section")
+        order=list(dict.fromkeys([k for k in order if k in sections]+list(sections)))
+    section_text={}
+    for k in order:
         if not sections.get(k):
             continue
         h=p.get("titles",{}).get(k,k.replace("_"," ").title())
         if h:
             body.append("## "+h)
-        body.extend(x["text"] for x in sections[k])
-    if set(p.get("order",sections))!=set(sections):
-        a.issue("order","omitted_section")
+        section_text[k]="\n\n".join(x["text"] for x in sections[k])
+        body.append(section_text[k])
+    questions=list(dict.fromkeys(questions))
     save(a.out/"methods.md","\n\n".join(body)+"\n")
-    write_csv(a.out/"parameters.csv",["key","scope","kind","literal","unit","ids","selected","decision"],rows)
-    save(a.out/"lineage.json",{"parameters":observations,"excluded_candidates":p.get("excluded_candidates",{}),"passages":answers,"conflicts":conflicts,"splits":p.get("splits",[]),"questions":questions})
+    write_csv(a.out/"parameters.csv",["key","scope","kind","literal","unit","ids","selected","decision","source_key"],rows)
+    save(a.out/"lineage.json",{"generated_passages":generated,"parameters":observations,"excluded_candidates":p.get("excluded_candidates",{}),"passages":answers,"section_text":section_text,"conflicts":conflicts,"splits":checks,"questions":questions})
     save(a.out/"confirm.md","\n".join("- "+q for q in questions)+"\n")
-    return a.done({"ordered_steps":step_ids,"parameters":len(observations),"conflicts":conflicts,"questions":questions},["methods.md","parameters.csv","lineage.json","confirm.md"])
+    save(a.out/"replication.md",replication(answers,checks,observations,questions))
+    return a.done({"methods":"\n\n".join(body),"ordered_steps":step_ids,"parameters":len(observations),"conflicts":conflicts,"questions":questions},["methods.md","parameters.csv","lineage.json","confirm.md","replication.md"])
 
 if __name__=="__main__":
     if sys.argv[1:2]==["scan"]:

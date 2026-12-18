@@ -149,7 +149,7 @@ def inventory(inp, work):
         warnings += [dict(p,file=name) for p in problems]
     save(work/"sources.jsonl","".join(json.dumps(x,ensure_ascii=False)+"\n" for x in rows))
     save(work/"map.tsv","".join(f"{r['id']}\t{r['file']}\t{json.dumps(r['loc'],ensure_ascii=False)}\t{norm(r['text'])}\n" for r in rows))
-    save(work/"inventory.json",{"files":files,"warnings":warnings,"count":len(rows)})
+    save(work/"inventory.json",{"index_sha256":sha((work/"sources.jsonl").read_bytes()),"files":files,"warnings":warnings,"count":len(rows)})
     print(json.dumps({"files":len(files),"segments":len(rows),"inspect":len(warnings),"inventory":str(work/"inventory.json")},ensure_ascii=False))
 
 def records(work):
@@ -166,7 +166,10 @@ class Audit:
         self.issues = []
         self.used = {}
         self.changes = []
-        self.warnings = load(Path(work)/"inventory.json")["warnings"]
+        inventory = load(Path(work)/"inventory.json")
+        self.warnings = inventory["warnings"]
+        if inventory.get("index_sha256") and inventory["index_sha256"] != sha((Path(work)/"sources.jsonl").read_bytes()):
+            self.issue("input","source_index_changed","Re-index original materials before reusing anchors.")
         if not self.src:
             self.issue("input","empty_inventory")
         if self.p.get("source_snapshot") and self.p["source_snapshot"] != sha((Path(work)/"sources.jsonl").read_bytes()):
@@ -222,11 +225,18 @@ class Audit:
             self.issue(item,"unlinked_number",missing)
 
     def done(self,data,deliverables):
+        digests = {}
+        for name in deliverables:
+            file=self.out/name
+            if file.is_file():
+                digests[name]=sha(file.read_bytes())
+            else:
+                self.issue("output","missing_artifact",name)
         errors=sum(i["level"]=="error" for i in self.issues)
         state = "partial" if errors else ("review" if self.issues or self.warnings else "checked")
         info={"state":state,"errors":errors,"flags":self.issues,"input_review":self.warnings,
               "sources":list(self.used.values()),"change_records":self.changes,
-              "files":deliverables,"data":data}
+              "files":deliverables,"artifact_sha256":digests,"data":data}
         save(self.out/"audit.json",info)
         print(json.dumps({"state":state,"errors":errors,"flags":len(self.issues),"sources":len(self.used),"files":deliverables},ensure_ascii=False))
         return 2 if errors else 0
@@ -249,13 +259,45 @@ def run(fn):
     a=ap.parse_args()
     raise SystemExit(fn(Audit(a.work,a.plan,a.out)))
 
+def local_fields(node, root=None, seen=()):
+    """Resolve local field definitions only. Preserve recursive or external references."""
+    if root is None:
+        root=node
+    if not isinstance(node,dict):
+        return node
+    ref=node.get("$ref")
+    if isinstance(ref,str) and ref.startswith("#/") and ref not in seen:
+        target=root
+        try:
+            for seg in ref[2:].split("/"):
+                target=target[seg.replace("~1","/").replace("~0","~")]
+            if isinstance(target,dict):
+                node={**local_fields(target,root,(*seen,ref)),**{k:v for k,v in node.items() if k!="$ref"}}
+                seen=(*seen,ref)
+        except (KeyError,TypeError):
+            pass
+    out=dict(node)
+    if isinstance(node.get("properties"),dict):
+        out["properties"]={k:local_fields(v,root,seen) for k,v in node["properties"].items()}
+    if isinstance(node.get("items"),dict):
+        out["items"]=local_fields(node["items"],root,seen)
+    return out
+
 def schema_of(c):
+    # Some briefs use the compact {fields: [...], required: [...]} notation.
+    if isinstance(c,dict) and ("fields" in c or "required_fields" in c) and "properties" not in c:
+        inner=schema_of(c.get("fields",c.get("required_fields")))
+        if isinstance(c.get("required"),list):
+            inner["required"]=list(c["required"])
+        if "additionalProperties" in c:
+            inner["additionalProperties"]=c["additionalProperties"]
+        return inner
+    if isinstance(c,dict) and "$ref" in c:
+        return local_fields(c)
     if isinstance(c,dict) and ("properties" in c or c.get("type")=="object" or "additionalProperties" in c):
-        return c
+        return local_fields(c)
     if isinstance(c,dict) and isinstance(c.get("required"),list) and set(c)<= {"required","optional","description"}:
         return {"type":"object","properties":{k:{} for k in c["required"]+c.get("optional",[])},"required":c["required"]}
-    if isinstance(c,dict) and ("fields" in c or "required_fields" in c):
-        c=c.get("fields",c.get("required_fields"))
     if isinstance(c,list):
         c={str(f.get("name",f.get("key","")) if isinstance(f,dict) else f):f if isinstance(f,dict) else {} for f in c}
     if isinstance(c,dict):
@@ -271,6 +313,9 @@ def schema_of(c):
     return {}
 
 def simple_errors(v,s,loc="$"):
+    if s is False:
+        yield loc+" forbidden"
+        return
     if not isinstance(s,dict):
         return
     kinds={"array":list,"object":dict,"number":(int,float),"integer":int,"string":str,"null":type(None),"boolean":bool}
@@ -297,8 +342,24 @@ def simple_errors(v,s,loc="$"):
             yield loc+" too few elements"
         for i,x in enumerate(v):
             yield from simple_errors(x,s.get("items",{}),loc+"["+str(i)+"]")
-    if isinstance(v,str) and len(v)<s.get("minLength",0):
-        yield loc+" too short"
+    if isinstance(v,str):
+        if len(v)<s.get("minLength",0):
+            yield loc+" too short"
+        if "maxLength" in s and len(v)>s["maxLength"]:
+            yield loc+" too long"
+    if isinstance(v,list):
+        if "maxItems" in s and len(v)>s["maxItems"]:
+            yield loc+" too many elements"
+        if s.get("uniqueItems"):
+            values={json.dumps(x,ensure_ascii=False,sort_keys=True) for x in v}
+            if len(values)<len(v):
+                yield loc+" duplicate elements"
+    if type(v) in (int,float):
+        if ("minimum" in s and v<s["minimum"]) or ("maximum" in s and v>s["maximum"]):
+            yield loc+" numeric range"
+    if isinstance(v,dict):
+        if len(v)<s.get("minProperties",0):
+            yield loc+" too few properties"
 
 def check(case,result):
     source=load(case)
@@ -313,6 +374,8 @@ def check(case,result):
         json.dumps(payload,allow_nan=False)
     except ValueError:
         errors.append("non-finite number")
+    if identity is None:
+        errors.append("missing case identifier in input")
     if "case_id" not in payload or payload["case_id"]!=identity or type(payload["case_id"])!=type(identity):
         errors.append("case_id missing, wrong value or wrong type")
     validator="basic"
@@ -328,6 +391,27 @@ def check(case,result):
         except Exception as e:
             errors.append("inspect schema: "+str(e)[:200])
     review=[k for k in schema.get("required",[]) if payload.get(k) in ("",None,[],{})]
+    if '"$ref"' in json.dumps(schema):
+        review.append("unresolved schema reference; verify against the original contract")
+    if str(payload.get("status","")).strip().casefold() in {"success","completed","complete","done","ok","成功","完成","已完成"}:
+        def blanks(v,s,path):
+            if not isinstance(s,dict):
+                return
+            if isinstance(v,dict):
+                for k in s.get("required",[]):
+                    if k not in v or k in ("uncertainty","limitations","change_records","notes_to_review","warnings","errors"):
+                        continue
+                    child=s.get("properties",{}).get(k,{})
+                    empty=isinstance(v[k],str) and not v[k].strip()
+                    if k in ("answer","result","content","main_text","manuscript","full_text") and v[k] in (None,{},[]):
+                        empty=True
+                    if empty and not (isinstance(child,dict) and (child.get("const",1)==v[k] or v[k] in child.get("enum",[]))):
+                        errors.append(path+"."+k+" empty required content in completed draft")
+                    blanks(v[k],child,path+"."+k)
+            if isinstance(v,list):
+                for i,item in enumerate(v):
+                    blanks(item,s.get("items",{}),path+"["+str(i)+"]")
+        blanks(payload,schema,"$")
     if not schema:
         review.append("read prose contract manually")
     print(json.dumps({"validator":validator,"errors":errors[:30],"review":review,"declared":list(schema.get("properties",{}))},ensure_ascii=False))

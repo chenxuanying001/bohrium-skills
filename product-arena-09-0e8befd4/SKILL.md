@@ -19,18 +19,21 @@ C=/input/case.json
 mkdir -p "$W" "$O"
 python -B "$S/deliver.py" init "$C" "$O"
 python -B "$S/folio.py" index /input "$W"
+python -B "$S/locators.py" "$W"
 ```
 
-看 `inventory.json` 和 `map.tsv`，检查文件数、扫描页、乱码和表格。以原文复核简化提取的顺序、图注、表头和公式。`sources.jsonl` 含未压平的来源单元，`refs` 填 ID 数组，精确选段用 `[{"id":"S00001","quote":"原句"}]`。ID 仅供本次材料定位。每条重要陈述带原文文件、页段或字段路径及最短充分引文。原文缺失、未报告、结论冲突和工具失败分开处理。
+先按 `inventory.json` 和 `map.tsv` 核实实际文件、行序、页码、表头及无法读取的内容。`sources.jsonl` 保留原文。可以直接用当前来源 ID，也可从 `locators.jsonl` 复制 locator 并加原句作为 refs 项。例 `{"file":"paper.txt","line":3,"quote":"逐字原句"}`。引用只能命中一处，重复短引加 start。重排资料后重新索引，勿沿用失效的 S 编号。
 
-## 本题操作
+## 拆分独立断言
 
-先读完领域材料，选出本题真正需要的来源单元，再组织证据。
+```bash
+python -B "$S/nanopub.py" candidates "$W"
+```
 
-1. 明确只抽取指定结果或范围。检查标题、作者、年份、版本与标识符的原始字段。`papers` 以短键索引，refs 指向元数据来源，file 指向正文文件。不同版本保留独立条目。未知信息留空并写原因。标明作者陈述、转述与推断的区别。
-2. 先按谓词及比较条件拆句。相同主语的两个结果、不同亚组、两个终点、相反方向各自独立。`claims` 每项设 paper、subject、predicate、object、text、condition。必要时另填 value、unit、comparator、population、time。用原名或 subject_mention、object_mention 绑定原文表述。选择脚本顶部 RELATIONS 里的关系，或在 relations 中明确定义扩展方向。
-3. polarity 取 positive、negative 或 null，未见显著差异不能解释为等效。modality 取 observed、proposed、possible、uncertain 或 reported。support 区分 direct、indirect、reported 与 inference。confidence 取 low、medium、high，basis 解释证据类型、定位质量与判断边界。每个 refs 使用最短充分原句，表格须连同列标题、组别和单位。逐条反向提问，证据是否支持方向、范围和比较口径。
-4. 检查 withheld 清单，修正错引和元数据冲突。相同文本及限定条件且来自同一文件时可汇聚证据，跨文件或版本只做关联。若题目有指定模式，以其字段和受控词汇为准另行投影。
+1. 先看全文，再将 `selectors.jsonl` 的 ref 用作候选引文。核对主语、指代、实验条件和共同表头。`papers` 每篇独立设键，file 指正文，refs 指标题、作者、年份、版本和 DOI 的原文。汇总文件按各自 source_id 区分。跨文件元数据必须与正文有共同标识。
+2. 每个可独立判断的结论拆为一项 `claims`。填写 paper、subject、predicate、object、text、condition 和 refs。译名补 subject_mention、object_mention。比较条件用原词 condition_mention。列出 value、unit、comparator、population 或 time 等实际限定。若同一段出现多组比较，先逐句选择，同一组引文不要向其他组借用数值。
+3. polarity 用 positive、negative 或 null。modality 用 observed、proposed、possible、uncertain 或 reported。support 区分 direct、indirect、reported 与 inference。confidence 取 low、medium 或 high，basis 写判断理由。未观察到差异不能写成证明等效。
+4. 检查 withheld，回读 `selectors.csv`、条件切片与原始整段。自动缩短证据仅适用于有唯一条件原词的简单比较，保留跨句限定。环境有 RDFLib 7 时执行 `python -B "$S/readback.py" "$O"` 核对四图。
 
 ## 生成并核对
 
@@ -41,7 +44,7 @@ python -B "$S/nanopub.py" "$W" "$W/plan.json" "$O"
 python -B "$S/deliver.py" draft "$C" "$O" "$W/draft.json"
 ```
 
-`claims.json` 可直接读入，`claims.trig` 为头图、断言、溯源与发布信息，`review.md` 供逐条回核。限定断言用 rdf:Statement 表示，避免把负面或不确定陈述写成无条件 RDF 事实。
+从 `claims.json` 的 withheld 回看未导出项。对照 `review.md` 和 `selectors.csv` 核实每个论断与元数据锚点。`claims.trig` 以 rdf:Statement 表示限定关系。安装 RDFLib 7 时执行 `python -B "$S/readback.py" "$O"` 独立复读四个命名图。未执行的验证不得声称通过。
 
 检查 `audit.json` 的 flags、input_review、sources 与 change_records。程序退出码 2 表示需修正后复跑或保留明确的部分结果。review 项逐一回到原文判断。脚本的 checked 只代表已实现的规则未发现异常。无法运行时依照上述步骤直接从原文制作有效产物，将遗漏及软件状态如实写明。
 
@@ -55,3 +58,6 @@ python -B "$S/folio.py" check "$C" "$O/result.json"
 ```
 
 若校验不通过，在工作区修正草稿，复核后重新保存。手工读回最终 result.json 与全部附件。本地 urn 仅用于复跑标识。未向公共网络注册、签名或分配 DOI。脚本检查引文存在及结构，证据能否推出命题须由阅读者判断。
+
+
+如须保留生成后的手工修改，先核对文件指纹和相关附件，再按 README.md 的 `--reviewed` 步骤记录改动。

@@ -3,3 +3,4 @@ Read each row, trim spaces, then save the cleaned table.
 The baseline omits trimming with the same split and metric.
 Run with python demo.py --seed 42 on the CPU.
 A single split limits generalization.
+Train IDs r1 r2 r3 r4 r5 r6. Test IDs r7 r8 r9 r10.

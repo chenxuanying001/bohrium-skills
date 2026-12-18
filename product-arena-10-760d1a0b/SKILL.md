@@ -19,18 +19,21 @@ C=/input/case.json
 mkdir -p "$W" "$O"
 python -B "$S/deliver.py" init "$C" "$O"
 python -B "$S/folio.py" index /input "$W"
+python -B "$S/locators.py" "$W"
 ```
 
-看 `inventory.json` 和 `map.tsv`，检查文件数、扫描页、乱码和表格。以原文复核简化提取的顺序、图注、表头和公式。`sources.jsonl` 含未压平的来源单元，`refs` 填 ID 数组，精确选段用 `[{"id":"S00001","quote":"原句"}]`。ID 仅供本次材料定位。每条重要陈述带原文文件、页段或字段路径及最短充分引文。原文缺失、未报告、结论冲突和工具失败分开处理。
+先按 `inventory.json` 和 `map.tsv` 核实实际文件、行序、页码、表头及无法读取的内容。`sources.jsonl` 保留原文。可以直接用当前来源 ID，也可从 `locators.jsonl` 复制 locator 并加原句作为 refs 项。例 `{"file":"paper.txt","line":3,"quote":"逐字原句"}`。引用只能命中一处，重复短引加 start。重排资料后重新索引，勿沿用失效的 S 编号。
 
-## 本题操作
+## 分开论文、实体与查询
 
-先读完领域材料，选出本题真正需要的来源单元，再组织证据。
+```bash
+python -B "$S/graph.py" catalog "$W"
+```
 
-1. 先读用户要回答的问题并列出主题、篇目与限定条件。将实体划分为研究、作者、方法、任务、数据、材料、指标等题目需要的类型。relations 用 from 和 to 指定允许的方向与实体类型，列表代表多种允许类型。每种关系给出可逐字判断的入图标准。
-2. `nodes` 填 id、type、label、refs，id 使用稳定的字母开头短键。先按实体原名逐篇定位。别名写 aliases、merge_basis 并附全称与缩写共指证据。相同缩写、不同实体维持不同 ID。跨论文用标识符、上下文、版本核对，同一名称不足以证明等价。
-3. `edges` 每项填 source、relation、target、condition、support、polarity、basis、refs。直接证据两端应能在同一篇的引文组合中找到。support 取 direct、secondary、inference 或 hypothesis，极性用 positive、negative、null 或 uncertain。给比较边加 metric、value、unit、比较集与基线。相同条件的相反证据并列保存，区分条件差异和真正冲突。
-4. `queries` 至少提供三项有研究含义的查询，优先用案例问题。可按 start、end、depth、incoming、file、relation、condition、polarity、support 组合过滤。逐条说明答案、路径、每条边的证据和不确定性。检查反向路径、孤立节点与同名歧义。更新时复用稳定节点 ID，重新定位证据后再生成图。
+1. 先对照 `paragraphs.jsonl`、论文清单、独立原件和汇总索引。根 DOI 与作者只能用于所属论文。同文不同文件不计作两篇。JATS 段落号不可改称 PDF 页码。明确要求独立篇目时将全部实际标识填入 required_sources，逐条引文都要有真实 source_id、paragraph_id 和最短充分原句。
+2. `relations` 指明 from、to 与方向。`nodes` 含 id、type、label、refs。合并别名或跨篇概念时给出 merge_basis。独立样品和模型实例保留不同 ID，用 separations 写出分开依据。对同名对象先按来源核实，逐篇检查 paper_coverage。
+3. `edges` 填 source、relation、target、condition、basis、refs。support 选 direct、secondary、inference、hypothesis。polarity 选 positive、negative、null、uncertain。区分指标、单位、人群、时间和基线，保留冲突与转述。
+4. `queries` 首先填案例原问题。无指定问题时可用至少三个独立检索核对图谱。按 source_id、paragraph_id、relation、condition、support 或方向检索，检查每条路径原句。脚本可能补充独立查询，逐条确认其科学意义。`supplementary_graph_check` 不能代替案例点名的问题。`suggest_queries: false` 可禁用补充。复读 `query_review.csv` 与 `queries.json`，对歧义与无结果说明边界。
 
 ## 生成并核对
 
@@ -41,7 +44,7 @@ python -B "$S/graph.py" "$W" "$W/plan.json" "$O"
 python -B "$S/deliver.py" draft "$C" "$O" "$W/draft.json"
 ```
 
-`graph.json` 保留别名、类型、边的方向和冲突，`graph.graphml` 可导入图库，节点和边另有 CSV。`queries.json` 保存可复核的路径、原句和位置。
+从 `graph.json` 的 paper_coverage、alignment_decisions 和 conflicts 回查两篇独立证据，逐题读 `queries.json` 的路径、证据与未知项。`evidence.csv` 一行对应一个节点或一条边的一处原句。节点、边另有 CSV 和可读入的 `graph.graphml`。导出前逐条核实直接关系、否定与比较条件，程序不能代替语义判断。
 
 检查 `audit.json` 的 flags、input_review、sources 与 change_records。程序退出码 2 表示需修正后复跑或保留明确的部分结果。review 项逐一回到原文判断。脚本的 checked 只代表已实现的规则未发现异常。无法运行时依照上述步骤直接从原文制作有效产物，将遗漏及软件状态如实写明。
 
@@ -55,3 +58,6 @@ python -B "$S/folio.py" check "$C" "$O/result.json"
 ```
 
 若校验不通过，在工作区修正草稿，复核后重新保存。手工读回最终 result.json 与全部附件。多跳连接仅表明存在路径，不能推出因果或传递关系。深度最多 5 跳，查询设有遍历上限，大图需按主题拆分。对同义改写、跨句指代和版本差异仍需人工判定。
+
+
+如须保留生成后的手工修改，先核对文件指纹和相关附件，再按 README.md 的 `--reviewed` 步骤记录改动。

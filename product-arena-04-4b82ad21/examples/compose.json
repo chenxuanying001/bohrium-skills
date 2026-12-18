@@ -1,0 +1,82 @@
+{
+  "language": "zh",
+  "required_routes": [
+    "台架试验",
+    "现场观测"
+  ],
+  "must_cite": [
+    "A",
+    "B"
+  ],
+  "works": [
+    {
+      "id": "A",
+      "title": "Indoor testing",
+      "author": "Team A",
+      "year": 2020,
+      "venue": "Synthetic Reports",
+      "refs": [
+        "S00001"
+      ]
+    },
+    {
+      "id": "B",
+      "title": "Field testing",
+      "author": "Team B",
+      "year": 2021,
+      "venue": "Synthetic Reports",
+      "refs": [
+        "S00003"
+      ]
+    }
+  ],
+  "comparisons": [
+    {
+      "id": "sampling",
+      "axis": "采样率",
+      "context": "要比较不同场地的观测结果，先要核对各自的采样条件",
+      "studies": [
+        {
+          "work": "A",
+          "route": "台架试验",
+          "conditions": {
+            "场地": "室内",
+            "采样率": "10 Hz"
+          },
+          "limitation": "未覆盖室外场地",
+          "refs": [
+            "S00002"
+          ]
+        },
+        {
+          "work": "B",
+          "route": "现场观测",
+          "conditions": {
+            "场地": "室外",
+            "采样率": "5 Hz"
+          },
+          "limitation": "没有同一采样率下的室内对照",
+          "refs": [
+            "S00004"
+          ]
+        }
+      ],
+      "question": "固定采样率后，观测结果是否仍随场地而变",
+      "boundary": "所给的两项研究",
+      "response": {
+        "action": "将两种场地的采样率都设为 10 Hz",
+        "stage": "planned",
+        "own": [
+          "S00005"
+        ],
+        "verification": "方案首行的采样率设定"
+      },
+      "frame": "在{场地}以 {采样率} 采样",
+      "reasoning": "两项条件同时改变，不能据此把差异单独归因于场地",
+      "requires_difference": [
+        "场地",
+        "采样率"
+      ]
+    }
+  ]
+}
