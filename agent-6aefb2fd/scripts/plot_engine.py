@@ -650,6 +650,7 @@ def run_stage4_visualize(
         cv_sub_txt = (
             f" | Grouped-CV RMSE={format_num(mc_doc['models'][0]['held_out_cv_rmse'], 3)} (log-age: {format_num(mc_doc['models'][1]['held_out_cv_rmse'], 3)})"
             if isinstance(mc_doc, dict) and len(mc_doc.get("models", [])) >= 2
+            and all(z.get("held_out_cv_rmse") is not None for z in mc_doc["models"][:2])
             else ""
         )
         ax1.set_title(

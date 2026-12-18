@@ -3253,6 +3253,9 @@ def execute_series_build(
         "image_gen_report": ig_report,
         "figures": build_records,
     }
+    from delivery_pairs import capture
+    summary["delivery_pairs"]=capture(build_records,style_out_path,mapping_out_path)
+    atomic_write_json(wdir / "panel_review.json",summary["delivery_pairs"])
     atomic_write_json(wdir / "build_summary.json", summary)
     atomic_write_json(wdir / "asset_stage_mapping.json", asset_stage_mapping)
     atomic_write_json(wdir / "style_config.json", style_cfg)

@@ -278,6 +278,7 @@ def audit_series(
         except Exception:
             pass
 
+    bs = {}
     build_map: dict[str, dict[str, Any]] = {}
     if build_summary_path and build_summary_path.is_file():
         bs = json.loads(build_summary_path.read_text(encoding="utf-8"))
@@ -966,6 +967,11 @@ def audit_series(
         or edge_direction_mismatches
         or protected_layer_violations
     )
+    pair_errors = []
+    if "delivery_pairs" in bs:
+        from delivery_pairs import verify
+        pair_errors=verify(bs["delivery_pairs"],output_dir,style_path,map_path,plan["figures"])
+        deliverable_errors.extend(pair_errors)
     dim_deliv_ok = bool(figure_reports) and not deliverable_errors
     passed = dim_asset_ok and dim_style_ok and dim_content_ok and dim_deliv_ok
 
@@ -1007,6 +1013,7 @@ def audit_series(
                 "passed": dim_deliv_ok,
                 "status": "pass" if dim_deliv_ok else "fail",
                 "errors": deliverable_errors,
+                "build_pair_check": {"available":"delivery_pairs" in bs, "errors":pair_errors},
                 "style_config_present": style_path.is_file(),
                 "asset_stage_mapping_present": map_path.is_file(),
             },

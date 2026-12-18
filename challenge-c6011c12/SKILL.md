@@ -53,6 +53,8 @@ python3 -B "$T" build --plan "$W/series_plan.json" --case "$C" --output "$O" --w
 
 核对 `image_gen_summary`、`image_gen_consumed` 和实际产物，检查 `contact_sheet.png` 与各图原尺寸预览。逐一比较素材种类与数量、文字和单位、箭头、科学图层、风格、增补图顺序和长标签边界。用 `audit_report.json` 定位偏差，修正方案后再次构建，不能用改报告掩盖问题。
 
+构建后按 `panel_review.json` 的顺序核对每张图的对象编号、标签、素材数、SVG 和 PNG。核查文字、单位、图标与边的方向时，先看全系列缩略图，再放大被替换或新增的局部。若 `build_pair_check.errors` 提示预览来自另一张图，重新构建该系列并确认映射。`--contract-only` 会重新验证文件，不能修正已发生变化的图稿。
+
 逐项检查 `style_config`、`asset_stage_mapping` 中的素材定义、图稿相对路径、节点与槽位能否复用于新增图。只交付该案例要求的文件。按原始 `output_contract` 核对 `result.json` 的 case_id、字段类型、路径和未完成项。若仅需补充自定义字段，以已核实的真实数据写 `contract_patch.json` 并运行
 
 ```bash

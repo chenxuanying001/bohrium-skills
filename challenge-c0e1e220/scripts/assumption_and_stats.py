@@ -805,7 +805,7 @@ def synthesize_dataset_findings(dsa: dict[str, Any]) -> str:
     parts: list[str] = []
 
     if variant:
-        parts.append(f"Verified dataset grain `{variant}` (analyzed N={n_rows}).")
+        parts.append(f"Observed data pattern `{variant}` (analyzed N={n_rows}; structural checks only, source identity not established).")
     else:
         parts.append(f"Analyzed dataset `{dsa.get('table_name')}` (N={n_rows}).")
 
@@ -919,14 +919,14 @@ def synthesize_dataset_findings(dsa: dict[str, Any]) -> str:
             parts.append(
                 f"In raw-scale multivariable QR-OLS for `{y_col}` (in-sample Adj R^2={reg['adj_r_squared']:.4f}, 95% CI={reg['ci_95']}, "
                 f"RMSE={rmse_v:.3f} {yu}, covariance={reg['se_inference_type']}, max VIF={ac.get('max_vif')}), "
-                f"observational conditional partial slopes (within observed mixture support) are: {', '.join(inc_notes)}."
+                f"observational partial slopes with other predictors held fixed (interpret only within observed support) are: {', '.join(inc_notes)}."
             )
 
             curv = reg.get("age_curvature_companion")
             if isinstance(curv, dict) and curv.get("status") == "ok":
                 ac_c = curv["supported_age_contrast"]
                 parts.append(
-                    f"Prespecified `ln({curv['age_col']})` curvature companion on the identical N={curv['n_complete_shared']} complete rows "
+                    f"Sensitivity analysis with `ln({curv['age_col']})` on the identical N={curv['n_complete_shared']} complete rows "
                     f"changes in-sample Adj R^2 from {curv['raw_age_adj_r2']:.4f} to {curv['log_age_adj_r2']:.4f} "
                     f"(delta={curv['delta_adj_r2']:+.4f}; {curv['grouped_cv_n_folds']}-fold CV RMSE keyed by {curv['grouped_cv_fold_key']}: "
                     f"{curv['grouped_cv_rmse_raw_age']:.3f} -> {curv['grouped_cv_rmse_log_age']:.3f} {yu}), "
@@ -977,45 +977,60 @@ def compare_independent_groups(
     sub = df[[group_col, target_col]].copy()
     sub[target_col] = pd.to_numeric(sub[target_col], errors="coerce")
     n_initial = int(len(sub))
-    sub = sub.dropna(subset=[group_col, target_col])
-    sub = sub[np.isfinite(sub[target_col])]
+    # Fix the observed design before removing missing outcomes. A vanished arm
+    # would change the hypothesis and the set of post-hoc comparisons.
+    labels = sub[group_col]
+    assigned = labels.notna() & labels.astype(str).str.strip().ne("")
+    grouped = sub.loc[assigned].copy()
+    grouped[group_col] = grouped[group_col].astype(str)
+    group_levels = sorted(grouped[group_col].unique().tolist())
+    k = len(group_levels)
+    sub = grouped.loc[np.isfinite(grouped[target_col]).fillna(False)].copy()
     n_valid = int(len(sub))
     n_dropped_na = n_initial - n_valid
-
-    group_levels = sorted(sub[group_col].astype(str).unique().tolist())
-    k = len(group_levels)
-    if k < 2:
-        return {
-            "status": "skipped_fewer_than_2_groups",
-            "group_col": group_col,
-            "target_col": target_col,
-            "k_groups": k,
-            "n_valid": n_valid,
-        }
 
     group_arrays: dict[str, np.ndarray] = {}
     group_indices: dict[str, list[Any]] = {}
     per_group_stats: dict[str, Any] = {}
+    counts = {}
     for g_label in group_levels:
-        g_series = sub.loc[sub[group_col].astype(str) == g_label, target_col]
+        raw_group = grouped.loc[grouped[group_col] == g_label, target_col]
+        g_series = sub.loc[sub[group_col] == g_label, target_col]
         group_arrays[g_label] = g_series.to_numpy(dtype=float)
         group_indices[g_label] = g_series.index.tolist()
-        per_group_stats[g_label] = compute_descriptive_stats(g_series, unit=unit, seed=seed, row_locator_map=row_locator_map)
-
+        per_group_stats[g_label] = compute_descriptive_stats(
+            raw_group, unit=unit, seed=seed, row_locator_map=row_locator_map)
+        counts[g_label] = {"n_total": len(raw_group), "n_valid": len(g_series),
+                           "n_missing": len(raw_group) - len(g_series)}
     ns = {g: len(arr) for g, arr in group_arrays.items()}
+    account = {
+        "n_input": n_initial, "n_group_missing": n_initial - len(grouped),
+        "n_response_missing_or_nonfinite_in_assigned": len(grouped) - n_valid,
+        "n_valid": n_valid, "by_group": counts,
+    }
+    unavailable = {
+        "group_col": group_col, "target_col": target_col, "unit": unit,
+        "k_groups": k, "groups": group_levels, "n_valid": n_valid,
+        "n_per_group": ns, "per_group_descriptives": per_group_stats,
+        "group_accounting": account, "statistic": None, "p_value": None,
+    }
+    if k < 2:
+        return {**unavailable, "status": "skipped_fewer_than_2_groups",
+                "detail": "Fewer than two nonblank group labels were observed."}
+    empty = [g for g in group_levels if ns[g] == 0]
+    if empty:
+        return {**unavailable, "status": "unavailable_group_without_finite_response",
+                "groups_without_finite_response": empty,
+                "detail": "An observed group has no finite response. No reduced-group test was substituted."}
     if any(n_g < 2 for n_g in ns.values()):
-        return {
-            "status": "insufficient_within_group_sample_size",
-            "group_col": group_col,
-            "target_col": target_col,
-            "n_per_group": ns,
-            "detail": "At least one group has fewer than 2 valid numeric observations.",
-        }
+        return {**unavailable, "status": "insufficient_within_group_sample_size",
+                "detail": "At least one group has fewer than 2 valid numeric observations."}
 
     arrays_list = [group_arrays[g] for g in group_levels]
     grand_all = np.concatenate(arrays_list)
     if _is_effectively_constant(grand_all):
         return {
+            **unavailable,
             "status": "degenerate_all_groups_identical_constant",
             "group_col": group_col,
             "target_col": target_col,
@@ -1278,6 +1293,7 @@ def compare_independent_groups(
             "unit": unit,
             "groups": group_levels,
             "n_per_group": ns,
+            "group_accounting": account,
             "per_group_descriptives": per_group_stats,
             "assumption_checks": assumption_summary,
             "test_name": primary_name,
@@ -1603,6 +1619,7 @@ def compare_independent_groups(
         "unit": unit,
         "groups": group_levels,
         "n_per_group": ns,
+        "group_accounting": account,
         "per_group_descriptives": per_group_stats,
         "assumption_checks": assumption_summary,
         "test_name": primary_name,

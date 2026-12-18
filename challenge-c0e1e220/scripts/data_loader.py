@@ -1408,6 +1408,48 @@ def parse_dictionary_from_metadata_files(metadata_paths: list[str]) -> tuple[dic
     return combined, provenance_snippets
 
 
+def bind_case_dictionary(case_path, datasets, existing):
+    """Use a structured case dictionary without treating task prose as observations.
+    Restrict case declarations to one matching relation. Never apply a table's unit
+    to every same-named column or prefer it silently to a conflicting data dictionary.
+    """
+    obj = json.loads(Path(case_path).read_text(encoding="utf-8-sig"))
+    doc = obj.get("data_dictionary") if isinstance(obj,dict) else None
+    if not isinstance(doc,(list,dict)):
+        return existing
+    scope = doc if isinstance(doc,dict) else {}
+    node = next((scope[k] for k in ("fields","columns","variables")
+                 if isinstance(scope.get(k),(list,dict))),doc)
+    if isinstance(node,dict):
+        node = [dict(item,column_name=name) for name,item in node.items() if isinstance(item,dict)]
+    mapping = dict(existing)
+    relations={(str(d.get("source_path","")),str(d.get("table_name",""))) for d in datasets}
+    for row in node:
+        if not isinstance(row,dict):
+            continue
+        col=next((row[n].strip() for n in ("column_name","field_name","column","field","name","variable")
+                  if isinstance(row.get(n),str) and row[n].strip()),None)
+        if not col:
+            continue
+        table=row.get("table_name") or row.get("table") or scope.get("table_name") or scope.get("table")
+        source=row.get("file") or row.get("source_file") or scope.get("file") or scope.get("source_file")
+        if not source and len(relations)>1 and isinstance(obj.get("dataset"),str) and Path(obj["dataset"]).suffix:
+            source=obj["dataset"]
+        hits=[(p,t) for p,t in relations if (not table or str(table).casefold()==t.casefold())
+              and (not source or Path(str(source)).name.casefold()==Path(p).name.casefold())]
+        if len(hits)!=1:
+            continue
+        p,t=hits[0]
+        one=dict(row,column_name=col,table_name=t)
+        parsed=_extract_dictionary_entries(pd.DataFrame([one]),"case.json#/data_dictionary",p)
+        key=f"src::{canonical_source_key(p)}::tbl::{Path(t).stem.lower()}::col::{col.lower()}"
+        entry=parsed.get(key) or parsed.get("col::"+col.lower())
+        if entry:
+            prior=_lookup_column_dict(col,p,t,{},mapping)
+            mapping[key]=_merge_dict_entry(prior or None,entry)
+    return mapping
+
+
 def _lookup_column_dict(
     col_name: str,
     source_path: str | Path,
@@ -1505,7 +1547,8 @@ def _verify_dataset_attribution_and_variant(
     cols_low = " ".join(c.lower() for c in df.columns)
     # Only data-source paths, DB provenance tables, and non-task metadata files count toward source attribution!
     prov_blob = (source_path + " " + " ".join(provenance_texts)).lower()
-    info: dict[str, Any] = {"detected_family": None, "verified_variant": None, "notes": []}
+    info: dict[str, Any] = {"detected_family": None, "verified_variant": None, "notes": [],
+        "verification_scope":"Structure, group counts or named spot checks only. No byte identity with an external source is implied."}
 
     # 1. UCI Iris (150 rows: bind named columns, check rows 35/38 locators, species counts, and Virginica tie!)
     iris_map = _find_iris_columns(df) if nr == 150 else None
@@ -1575,9 +1618,9 @@ def _verify_dataset_attribution_and_variant(
         if setosa_35_ok and setosa_38_ok and balanced_50 and len(virginica_tie_locators) == 2 and n_val_dups == 1:
             if positional_35_ok and positional_38_ok:
                 info["verified_variant"] = (
-                    "UCI_Iris_150_Bezdek_positional_and_source_verified"
+                    "UCI_Iris_150_Bezdek_source_declared_spot_checks_match"
                     if bezdek_source_attributed
-                    else "UCI_Iris_150_Bezdek_empirically_verified_rows35_38"
+                    else "UCI_Iris_150_Bezdek_rows35_38_match"
                 )
             else:
                 info["verified_variant"] = "UCI_Iris_150_Bezdek_value_concordant_reordered"
@@ -1627,9 +1670,9 @@ def _verify_dataset_attribution_and_variant(
             }
             if exact_123 or (sorted_ok and not set(norm_vc.keys()) <= {"1", "2", "3"}):
                 info["verified_variant"] = (
-                    "UCI_Wine_178_3cultivars_1_59_2_71_3_48_verified"
+                    "UCI_Wine_178_3cultivars_1_59_2_71_3_48_counts_match"
                     if exact_123
-                    else "UCI_Wine_178_3cultivars_labeled_59_71_48_verified"
+                    else "UCI_Wine_178_3cultivars_labeled_59_71_48_counts_match"
                 )
                 info["cultivar_counts"] = norm_vc
             else:
@@ -1641,7 +1684,7 @@ def _verify_dataset_attribution_and_variant(
     # 3. UCI Concrete (1,030 rows: separate 7-ingredient formulations, 8-predictor age clusters, and exact ties!)
     if nr == 1030 and ("cement" in cols_low or "slag" in cols_low or "strength" in cols_low):
         info["detected_family"] = "UCI_Concrete_1030"
-        info["verified_variant"] = "UCI_Concrete_1030_Yeh1998_verified"
+        info["verified_variant"] = "UCI_Concrete_1030_schema_compatible"
         if bound_target_col and bound_target_col in df.columns:
             strength_cols = [bound_target_col]
         else:

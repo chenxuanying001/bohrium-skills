@@ -855,12 +855,12 @@ def ols_regression_with_diagnostics(
 
     # Internally studentized residuals, leverage & Cook's distance with 1-based row locators
     orig_indices = (
-        [int(x) for x in df.loc[sub.index, "_orig_row_index"].tolist()]
+        [int(x) for x in df.loc[valid_mask, "_orig_row_index"].tolist()]
         if "_orig_row_index" in df.columns
-        else list(range(n))
+        else np.flatnonzero(valid_mask.to_numpy()).tolist()
     )
     rec_ids = (
-        [str(x) for x in df.loc[sub.index, id_cols[0]].tolist()]
+        [str(x) for x in df.loc[valid_mask, id_cols[0]].tolist()]
         if id_cols and id_cols[0] in df.columns
         else [None] * n
     )
@@ -932,7 +932,7 @@ def ols_regression_with_diagnostics(
     age_col = strata_age_col if (strata_age_col and strata_age_col in used_preds) else None
     if not age_col:
         for c in used_preds:
-            if any(k in c.lower() for k in ("age", "curing", "day")):
+            if re.search(r"(?:^|[^a-z])(?:age|days?|curing)(?:$|[^a-z])|^agedays?$", c.lower()):
                 age_col = c
                 break
 
@@ -942,7 +942,7 @@ def ols_regression_with_diagnostics(
 
     if include_model_comparison and comp_cols and age_col:
         comp_tuples = [
-            tuple(round(float(v), 4) for v in row)
+            tuple(float(v) for v in row)
             for row in sub[comp_cols].to_numpy(dtype=float)
         ]
         uniq_comps: dict[tuple[float, ...], int] = {}
@@ -1053,15 +1053,23 @@ def ols_regression_with_diagnostics(
                 ins_rmse = math.sqrt(ss_r / n)
                 ins_mae = float(np.mean(np.abs(res_full)))
 
-                oof_preds = np.empty(n, dtype=float)
+                oof_preds = np.full(n,np.nan,dtype=float)
+                audit=[]
                 for f_i in range(k_folds):
-                    tr = obs_fold != f_i
-                    te = obs_fold == f_i
-                    f_tr = _scaled_svd_fit(X_cand[tr], y[tr])
-                    oof_preds[te] = X_cand[te] @ f_tr["beta"]
+                    tr,te = obs_fold!=f_i,obs_fold==f_i
+                    f_tr = _scaled_svd_fit(X_cand[tr],y[tr])
+                    rank=int(f_tr["eff_rank"])
+                    overlap=len(set(comp_ids[tr]) & set(comp_ids[te]))
+                    supported=rank==X_cand.shape[1] and overlap==0 and te.any()
+                    if supported:
+                        oof_preds[te] = X_cand[te] @ f_tr["beta"]
+                    audit.append(dict(fold=f_i+1,n_train=int(tr.sum()),n_test=int(te.sum()),
+                        train_rank=rank,parameters=X_cand.shape[1],group_overlap=overlap,
+                        rmse=math.sqrt(float(np.mean((y[te]-oof_preds[te])**2))) if supported else None))
+                ok=bool(np.isfinite(oof_preds).all() and leakage_check)
                 oof_err = y - oof_preds
-                cv_rmse = math.sqrt(float(np.mean(oof_err ** 2)))
-                cv_mae = float(np.mean(np.abs(oof_err)))
+                cv_rmse = math.sqrt(float(np.mean(oof_err ** 2))) if ok else None
+                cv_mae = float(np.mean(np.abs(oof_err))) if ok else None
                 return {
                     "model_id": spec_name,
                     "description": desc,
@@ -1074,6 +1082,9 @@ def ols_regression_with_diagnostics(
                     "in_sample_mae": ins_mae,
                     "held_out_cv_rmse": cv_rmse,
                     "held_out_cv_mae": cv_mae,
+                    "folds": audit,
+                    "cv_status": "complete" if ok else "unavailable: check fold rank, group separation and finite predictions",
+                    "held_out_predictions": [float(p) if np.isfinite(p) else None for p in oof_preds],
                 }
 
             X_comp_mat = sub[comp_cols].to_numpy(dtype=float)
@@ -1101,7 +1112,14 @@ def ols_regression_with_diagnostics(
                     )
                 )
 
-            best_cv = min(cand_models, key=lambda m_item: m_item["held_out_cv_rmse"])
+            eligible=[q for q in cand_models if q["held_out_cv_rmse"] is not None]
+            age_levels=len(np.unique(age_vals))
+            comparable=len(eligible)>=2 and age_levels>=3
+            best_cv=min(eligible,key=lambda z:z["held_out_cv_rmse"]) if comparable else None
+            raw_score,log_score=(m["held_out_cv_rmse"] for m in cand_models[:2])
+            reason = ("Only two age levels: linear and log age span the same main-effect space."
+                      if age_levels<3 else "Fewer than two models have full-rank training in every fold."
+                      if not comparable else "Selection and evaluation reuse folds. Report as internal validation, not external performance.")
             model_comparison = {
                 "cohort_n": n,
                 "age_column": age_col,
@@ -1110,8 +1128,13 @@ def ols_regression_with_diagnostics(
                 "cv_grouping": f"Grouped by mix composition ({n_clusters} distinct compositions across {comp_cols}); zero_composition_fold_leakage={leakage_check}",
                 "zero_composition_fold_leakage": leakage_check,
                 "selection_rule": "minimum_held_out_composition_grouped_cv_rmse",
-                "selected_best_cv_model": best_cv["model_id"],
-                "cv_rmse_delta_log_vs_linear": float(cand_models[1]["held_out_cv_rmse"] - cand_models[0]["held_out_cv_rmse"]),
+                "selected_best_cv_model": best_cv["model_id"] if best_cv else None,
+                "selection_note": reason,
+                "held_out_index": {"source_index_col":"_orig_row_index","feature_columns":comp_cols,
+                    "source_index":orig_indices,"fold":(obs_fold+1).tolist(),"composition":comp_ids.tolist(),
+                    "prediction_order":"same order as source_index; join to cleaned_dataset.csv, not line numbers"},
+                "cv_rmse_delta_log_vs_linear": (float(log_score-raw_score)
+                    if raw_score is not None and log_score is not None and age_levels>=3 else None),
                 "water_binder_ratio_audit": ratio_audit,
                 "models": cand_models,
                 "interpretation_scope_note": (
@@ -1906,6 +1929,8 @@ def run_stage3_stats_infer(
             if isinstance(mc_d, dict):
                 for m_item in mc_d.get("models", []):
                     mtok = safe_metric_token(m_item["model_id"])
+                    if m_item["held_out_cv_rmse"] is None:
+                        continue
                     reg.register(f"cv.{mtok}.held_out_rmse", m_item["held_out_cv_rmse"], format_num(m_item["held_out_cv_rmse"]), f"{m_item['model_id']} grouped CV RMSE", "stats_infer", unit_map.get(target_col, ""))
                     reg.register(f"cv.{mtok}.held_out_mae", m_item["held_out_cv_mae"], format_num(m_item["held_out_cv_mae"]), f"{m_item['model_id']} grouped CV MAE", "stats_infer", unit_map.get(target_col, ""))
                     if m_item.get("in_sample_adj_r2") is not None:

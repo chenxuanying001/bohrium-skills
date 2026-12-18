@@ -1682,7 +1682,13 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.work_dir:
-        rep = run_benchmark(args.work_dir)
+        parent=args.work_dir.resolve()
+        parent.mkdir(exist_ok=True,parents=True)
+        # Avoid replaying a previous version ledger when the same scratch path is reused.
+        isolated=Path(tempfile.mkdtemp(prefix="repeat_",dir=parent)) if any(parent.iterdir()) else parent
+        rep = run_benchmark(isolated)
+        if isolated!=parent:
+            rep["isolated_attempt"]=isolated.name
     else:
         with tempfile.TemporaryDirectory(prefix="ppt_skill_bench_v4_") as td:
             rep = run_benchmark(Path(td))

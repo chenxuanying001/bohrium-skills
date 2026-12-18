@@ -100,3 +100,9 @@ python3 -B scripts/package_audit.py .
   1. Never invents scientific claims, chemical formulas, numeric values, or reaction intermediates not grounded in the case inputs.
   2. Flattened raster input panels (`.png`/`.jpg`) do not fabricate synthetic vector node counts (`node_count` stays `null` unless explicit slots/nodes are defined); internal pixels are modified only via verified declared image-editing tools (`protected_regions` + `text_free_zones` gated) or explicit `replace_figure` vector reconstruction.
   3. Complex organic freehand anatomy without provided SVG/PNG assets or a declared image tool relies on supplied assets or parametric scientific symbols rather than unverified freehand illustration.
+
+## 系列图交接复核
+
+构建后按 `panel_review.json` 的顺序核对每张图的对象编号、标签、素材数、SVG 和 PNG。核查文字、单位、图标与边的方向时，先看全系列缩略图，再放大被替换或新增的局部。若 `build_pair_check.errors` 提示预览来自另一张图，重新构建该系列并确认映射。`--contract-only` 会重新验证文件，不能修正已发生变化的图稿。
+
+运行 `python3 -B examples/check_stability.py` 验证三张同尺寸合成图。旧程序在两幅预览互换、图稿整体全透明时均通过。新版重新打开每张 PNG 检查实际 RGBA 像素，两个错误均被发现，像素内容未变的重新压缩可以通过。还检查了样式文件丢失必需字段，以及恢复正确版本后重新核验。此项检测的是构建后的文件一致性，原图含义与模型绘制质量仍需看图。

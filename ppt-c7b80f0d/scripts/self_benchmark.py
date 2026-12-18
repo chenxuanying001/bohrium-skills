@@ -1584,7 +1584,10 @@ def main() -> int:
         info = generate_example_fixtures(args.generate_example_fixtures)
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return 0
-    summary = run_benchmark(keep_dir=args.keep_dir)
+    keep_dir=args.keep_dir.resolve() if args.keep_dir else None
+    if keep_dir is not None and keep_dir.exists() and any(keep_dir.iterdir()):
+        keep_dir=Path(tempfile.mkdtemp(prefix="repeat_",dir=keep_dir))
+    summary = run_benchmark(keep_dir=keep_dir)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if summary["all_passed"] else 1
 

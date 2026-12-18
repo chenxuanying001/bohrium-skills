@@ -1,32 +1,55 @@
-# `sci-dataviz-publication-skill` — 科研数据可视化、图元级对账与契约闭环工具包
+# 科研数据可视化
+
+先看 `SKILL.md` 的最短流程。已有输入时按题目选择参数。独立验收可在作品根目录执行 `python3 -B examples/check_v5.py`，该测试使用合成材料，不依赖网络。
+
+图表分析中常见的错误是图里已经筛选了人群，摘要、导出表和图注仍在引用原总体。另一类错误是多指标概览把组总数直接当成每个点的有效样本数。两种错误都可能通过普通格式检查。
+
+第一项绘图任务定义主分析总体。只要该项单独指定 SQL 或重复规则，就重新生成统计决策、摘要和用于复核的 CSV，同时保留筛选前的记录。其他图仍依照各自设置，逐图给出查询、数据文件和文件摘要。原始分布用均值区间、分布和观测点共同展示。标准化概览按每个特征和分组保存分母、原始均值、标准化均值、有效行和组内缺失行，与画图时记录的标记逐项对照。横轴的标准化区间固定样本中心和尺度，只作逐点描述。
+
+审查图件时从图注回到清单和数据行，先查主分析口径，再核对多重检验范围、图例、字号与矢量输出。统计量、回归系数和原图所用方法分开记录，补充分布图按任务显式安排。
+
+另见 `examples/test_sqlite.py` 和 `references/statistical_annotation_guide.md`。
+
+下文列出主要模块、依赖和命令参数。示例中的文件名与字段仅用于说明，实际取值由输入决定。
 
 本提交包实现了一个面向科研数据分析与投稿级图表交付的 Agent Skill，将原始 **SQLite 数据库**或 **CSV / TSV / JSON / Parquet 数据表**确定性地转化为**固定期刊栏宽矢量与高清图件（`PDF` + `SVG` + `350 DPI PNG`）**、**零外部 Skill 依赖的独立复现脚本（`plot_reproduce.py`）**、**逐面板独立核验的统计图注（`figure_caption.md`）**、**选型理由与反模式拒绝清单（`chart_decision.json`）**以及**七门禁 SVG 图元级与版式无重叠审计报告（`figure_audit.json`）**。
 
 ---
 
+## 从热图回到源记录
+
+`statistical_summary.json` 的 `panel_row_index` 按面板给出清洗表文件、列名、`complete_records` 和 `excluded_records`。记录从表头后的第一条数据算起，区间包含两端。`pairs` 列出变量对、方法、共同样本数、系数和 Holm 校正后的概率。先核对该面板的完整子集，再判断相关性。
+
+当共同样本少于 3 个或某列在该子集内是常量，相关系数用 JSON null 和图中 NA 表示。只有可估计的非对角变量对参与 Holm 校正，每对只算一次。图注解释缺测。核验器从源表重新计算，并检查 SVG 标注与显著性符号。完整行分析仍可能有选择偏差，相关性不能证明因果关系。
+
+在作品根目录执行 `python3 -B examples/check_stability.py`，也可从任意目录传入脚本完整路径。测试在临时目录创建 SQLite 数据库，依次检查计划、出图、独立重绘、图注与行号，再分别改动相关系数和校正概率。
+
 ## 1. 目录结构
 
 ```text
-sci-dataviz-publication-skill/
-├── SKILL.md                                  # Agent 运行主规约与单计划 4 步工作流（含 YAML Frontmatter）
-├── SUBMISSION.md                             # 参赛作品说明（好任务 / 好作品 / 好效果 及合成基准与导出变异证据）
-├── README.md                                 # 完整依赖、命令行接口、方法说明、限制与自检手册
+.
+├── SKILL.md                                   # 调用入口、操作顺序与验收条件
+├── README.md                                  # 依赖、参数、输出和本地测试
+├── SUBMISSION.md                              # 任务背景、方法、效果及局限
+├── GITHUB_URL.txt                             # 本题的公开目录链接
 ├── scripts/
-│   ├── contract_guard.py                     # Harbor 契约守卫：JSON Pointer 归属追踪、递归闭合投影、统一完成门禁
-│   ├── data_profiler.py                      # SQLite 外键/粒度解析、高精度 Decimal 快照多重集对账、清洗前原始重复簇审计
-│   ├── chart_recommender.py                  # 任务计划生成（analysis_plan.json）、统一命名检验与列缩放 SVD+HC3 推断
-│   ├── pub_plotter.py                        # 发表级 Matplotlib 渲染引擎、OBB 防重叠版式、三栏视觉样张与独立复现脚本生成
-│   ├── figure_auditor.py                     # 七门禁自动化成图核验（PDF字体流、DPI、OBB版式、色盲/SVG符号、SVG图元对账、逐面板图注、隔离复跑）
-│   ├── viz_toolkit.py                        # 统一单计划多图编排 CLI（inspect / run / recommend / plot / audit / self-check）
-│   ├── self_benchmark.py                     # 纯文本合成 SQLite 回归、契约生命周期与 10 项真实导出文件变异检出基准
-│   └── package_audit.py                      # 提交包合规审计（纯 UTF-8 文本、零二进制、文件数/大小与零密钥扫描）
-├── references/
-│   ├── chart_selection_matrix.md             # 图表选型矩阵（含无连线横截面分层、水平多指标轮廓、HC3 系数图）与反模式黑名单
-│   ├── journal_export_specs.md               # 期刊栏宽预设、Type 42 字体流核验、OBB 版式与改编高亮度差色盲调色板规范
-│   └── statistical_annotation_guide.md       # 误差线严格定义、统一命名双轨检验、列缩放 SVD+HC3 回归与逐面板图注规范
-└── examples/
-    ├── minimal_case.json                     # 合成最小输入契约示例（显式标注为示意示例）
-    └── example_walkthrough.md                # 完整单计划命令行调用步骤与七门禁示意输出说明
+│   ├── chart_recommender.py                   # 根据数据角色与问题选图
+│   ├── contract_guard.py                      # 输出字段、证据与最终状态检查
+│   ├── data_profiler.py                       # 来源表、字段与缺失情况
+│   ├── figure_auditor.py                      # 导出图件、标注与质检结果
+│   ├── package_audit.py                       # 本地包结构、文件类型与大小检查
+│   ├── pub_plotter.py                         # 绘制面板，记录分组与逐点统计信息
+│   ├── self_benchmark.py                      # 本地合成案例回归测试
+│   └── viz_toolkit.py                         # 可视化命令行入口与逐图数据选择
+├── examples/
+│   ├── check_v5.py                            # 筛选后的主表、图和摘要行数
+│   ├── example_walkthrough.md
+│   ├── minimal_case.json
+│   └── test_sqlite.py                         # 使用本地 SQLite 的运行示例
+└── references/
+    ├── chart_selection_matrix.md
+    ├── journal_export_specs.md
+    └── statistical_annotation_guide.md
 ```
 
 ---
@@ -139,6 +162,6 @@ python scripts/package_audit.py .
 ```
 
 
-## Revision 4 · offline verification
+## Additional standalone example
 
 Run `python -B examples/test_sqlite.py` to reproduce grouping and regression examples with panel-level sample verification. The cache test replaces a PNG only inside a fresh temporary example directory and checks that a rerun restores a valid export.

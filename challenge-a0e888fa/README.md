@@ -1,4 +1,16 @@
-# Scientific Data Cleaning & Provenance Auditor (`sci-data-cleaning-auditor` v3.0)
+# 科研数据清洗与处理
+
+先看 `SKILL.md` 的最短流程。已有输入时按题目选择参数。独立验收可在作品根目录执行 `python3 -B examples/check_v5.py`，该测试使用合成材料，不依赖网络。
+
+汇总表常同时出现全角字符、兼容单位字形和多种量纲。若把两种指标共用的地点当成完整键，合并时会丢行。若把 0 当成统一的状态，温度换算、原始零与显示舍入就无法区分。
+
+只在显式单位字段和测量后缀中替换有限的单位兼容字符，不对整张表应用会改变上标、正负号和编码的宽泛转换。指标切换时使用各自规则，在显示舍入前检验阈值。内嵌单位和辅助列不同且未声明优先级时保留原值并隔离冲突。跨指标共用去重键时停止该次合并，保留前一版可用表供复核。质量报告把不同指标的行数、状态和原表位置拆开，逐格日志保留原文字形。
+
+主键和单位必须来自字典和工单，未知的替换或真实缺测不自动插值。汇总行仅用于授权的核对，不参与个体层面的推断。
+
+另见 `examples/test_long.py`。合并前先按实际记录粒度审定主键。
+
+下文列出主要模块、依赖和命令参数。示例中的文件名与字段仅用于说明，实际取值由输入决定。
 
 Rule-driven, 50-digit `Decimal`-backed scientific table cleaning, unified table-role & keyed-join coverage accounting, immutable source-unit harmonization, composite primary-key deduplication, component-scoped subtotal/QC auditing, and full-disk SHA-256 & snapshot-reconciled quality reporting Skill for AI Agents and scientific data engineering pipelines.
 
@@ -7,25 +19,28 @@ Rule-driven, 50-digit `Decimal`-backed scientific table cleaning, unified table-
 ## 1. Directory Structure
 
 ```text
-sci-data-cleaning-auditor/
-├── SKILL.md                                     # Agent trigger frontmatter & 4-step case-first Harbor workflow
-├── SUBMISSION.md                                # Contest narrative (好任务 / 好作品 / 好效果) & measured v3.0 results
-├── README.md                                    # User & developer manual, dependencies, CLI & artifact reference
+.
+├── SKILL.md                                   # 调用入口、操作顺序与验收条件
+├── README.md                                  # 依赖、参数、输出和本地测试
+├── SUBMISSION.md                              # 任务背景、方法、效果及局限
+├── GITHUB_URL.txt                             # 本题的公开目录链接
 ├── scripts/
-│   ├── data_toolkit.py                          # Unified CLI: run, preflight, profile, clean, reconcile, query-sqlite, self-check
-│   ├── ingest_profiler.py                       # Read-only SHA-256 manifest, unified table inventory & workorder compiler
-│   ├── cleaning_engine.py                       # 50-digit Decimal engine, keyed joins, immutable units, tuple PK dedup & QC
-│   ├── quality_reconciler.py                    # Staged writer, audit/stratum SVG+PNG plotter & full-disk verifier
-│   ├── contract_guard.py                        # Pointer/scope-bound Harbor checkpoint & draft-aware schema finalizer
-│   ├── self_benchmark.py                        # Pure-text 10-case independent-gold regression & baseline comparator suite
-│   └── package_audit.py                         # Contest package compliance checker (UTF-8, <=50 files, <=2MB, secrets)
-├── references/
-│   ├── cleaning_spec_reference.md               # Declarative cleaning_spec.json, overlay, join & Data Dictionary schemas
-│   ├── scientific_cleaning_rules.md             # 7-state & 4-zero rules, immutable unit math & disk verification checks
-│   └── edge_cases_and_harbor_playbook.md        # Edge-case disposal matrix & 4-step Harbor execution playbook
-└── examples/
-    ├── minimal_example_input.json               # Synthetic dirty aggregate table + workorder + scoped bindings fixture
-    └── minimal_example_output.md                # Live-regenerated v3.0 CLI walkthrough & verified output artifacts
+│   ├── cleaning_engine.py                     # 单位转换、数值解析、去重和状态记录
+│   ├── contract_guard.py                      # 输出字段、证据与最终状态检查
+│   ├── data_toolkit.py                        # 清洗命令行入口
+│   ├── ingest_profiler.py                     # 检查原表、字段与初始清洗配置
+│   ├── package_audit.py                       # 本地包结构、文件类型与大小检查
+│   ├── quality_reconciler.py                  # 核对交付行数、状态和质量统计
+│   └── self_benchmark.py                      # 本地合成案例回归测试
+├── examples/
+│   ├── check_v5.py                            # 单位转换、零值状态和异常键
+│   ├── minimal_example_input.json
+│   ├── minimal_example_output.md
+│   └── test_long.py                           # 多指标长表运行示例
+└── references/
+    ├── cleaning_spec_reference.md
+    ├── edge_cases_and_harbor_playbook.md
+    └── scientific_cleaning_rules.md
 ```
 
 ---
@@ -133,6 +148,14 @@ python3 -B scripts/data_toolkit.py query-sqlite \
   ```
 
 
-## Revision 4 · offline verification
+## Additional standalone example
 
 Run `python -B examples/test_long.py` for an isolated mixed-metric check. The inline overlay is a reusable schema example. All input and output files are temporary.
+
+## 如何区分负值与缺失码
+
+按工单对数值列或 `metric_rules` 中的单个指标声明 `missing_tokens`、`invalid_tokens` 和 `not_detected_tokens`。以字符串数组提供原码，避免十进制精度丢失。先确认 `-999`、`-9999`、`-99999` 是否允许作缺失标记。有真实测量值可能恰好等于这些数时设置 `"disable_negative_sentinels": true`。不同状态不应声明相同的数值代码。
+
+精确词表匹配优先。对剩余的无歧义单值，按解析后的十进制数与代码比较，再做单位换算、范围检查和显示舍入。数值等价判断不套用到标识符、字符串列、删失区间或均值带误差的组合表达式。逗号含义不明时先查 `number_locale`。将日志中 `faults_detected` 含 `numeric_code_equivalence:` 的行按原文件、行号、列名与注释表联查。遇到显示值与缺失码相同的情形，以状态列和原值为准。复跑时始终读取原表。
+
+用 `python3 -B examples/check_stability.py` 重跑 16 条长表记录与 5 个边界检查。测试会创建隔离目录，依次执行 `run`、`clean` 并回读主表、注释表和逐格日志。

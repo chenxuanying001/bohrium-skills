@@ -198,6 +198,51 @@ def _scan_unanchored_report_numbers(rtext: str, metrics_store: dict[str, Any]) -
     return drift
 
 
+def _verify_cv_replay(ols, clean_csv):
+    """Read the published rows independently, check group splits, recompute pooled loss."""
+    mc=(ols or {}).get("model_comparison") or {}
+    if not mc:
+        return {"passed":True,"applicable":False}
+    idx=mc.get("held_out_index") or {}
+    keys=idx.get("source_index",[])
+    folds=idx.get("fold",[])
+    if not keys or len(keys)!=len(set(keys)) or len(folds)!=len(keys) or keys!=ols["fitted_orig_row_indices"]:
+        raise ValueError("invalid or duplicate prediction locators")
+    if set(folds)!=set(range(1,mc["cv_folds"]+1)) or not idx.get("feature_columns"):
+        raise ValueError("incomplete fold partition")
+    with clean_csv.open(encoding="utf-8-sig", newline="") as fh:
+        rows={int(r["_orig_row_index"]):r for r in csv.DictReader(fh)}
+    seen={}
+    for i,f in zip(keys,folds):
+        group=tuple(float(rows[i][c]) for c in idx["feature_columns"])
+        if seen.setdefault(group,f)!=f:
+            raise ValueError("composition occurs in multiple folds")
+    truth=[float(rows[i][ols["target"]]) for i in keys]
+    checked=[]
+    for model in mc["models"]:
+        pred=model.get("held_out_predictions",[])
+        if len(pred)!=len(truth):
+            raise ValueError("prediction vector length mismatch")
+        if model.get("held_out_cv_rmse") is None:
+            if mc["selected_best_cv_model"]==model["model_id"]:
+                raise ValueError("unsupported model selected")
+            continue
+        loss=[abs(y-float(x)) for x,y in zip(pred,truth)]
+        rmse=math.sqrt(math.fsum(q*q for q in loss)/len(loss))
+        mae=math.fsum(loss)/len(loss)
+        if not all(math.isclose(a,b,rel_tol=1e-8,abs_tol=1e-8) for a,b in
+                   [(rmse,model["held_out_cv_rmse"]),(mae,model["held_out_cv_mae"])]):
+            raise ValueError("loss replay failed for "+model["model_id"])
+        for rec in model["folds"]:
+            vals=[z for z,f in zip(loss,folds) if f==rec["fold"]]
+            if len(vals)!=rec["n_test"] or rec["train_rank"]!=rec["parameters"] or rec["group_overlap"]:
+                raise ValueError("inconsistent fold diagnostics")
+            if not math.isclose(math.sqrt(math.fsum(v*v for v in vals)/len(vals)),rec["rmse"],rel_tol=1e-8,abs_tol=1e-8):
+                raise ValueError("fold loss mismatch")
+        checked.append(model["model_id"])
+    return {"passed":True,"applicable":True,"held_out_n":len(keys),"distinct_groups":len(seen),"models_replayed":checked}
+
+
 def verify_pipeline_consistency(
     work_dir: Path,
     output_dir: Path,
@@ -224,6 +269,12 @@ def verify_pipeline_consistency(
 
     if expected_case_id is not None and cm and cm.get("case_id") != expected_case_id:
         errors.append(f"Stale work_dir detected: canonical_metrics case_id={cm.get('case_id')!r} != active case_id={expected_case_id!r}")
+
+    try:
+        checks["cv_prediction_replay"]=_verify_cv_replay((s3 or {}).get("ols_regression"),output_dir/"cleaned_dataset.csv")
+    except (OSError,ValueError,KeyError,TypeError,IndexError,ZeroDivisionError,OverflowError) as error:
+        checks["cv_prediction_replay"]={"passed":False, "reason":str(error)}
+        errors.append("Grouped-CV verification failed: "+str(error))
 
     # 1. Row accounting exactness, step-by-step transition continuity, and work/output CSV byte parity
     row_check: dict[str, Any] = {"passed": False}
@@ -288,6 +339,13 @@ def verify_pipeline_consistency(
         if not eq_ok:
             errors.append(f"Row accounting or output CSV byte parity failed: {row_check}")
     checks["row_accounting_exact"] = row_check
+
+    from csv_replay import verify_table
+    try:
+        checks["descriptive_csv_replay"] = verify_table(output_dir, s3 or {}, s4 or {})
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
+        checks["descriptive_csv_replay"] = {"passed": False, "reason": str(exc)}
+        errors.append("Descriptive replay failed: " + str(exc))
 
     # 2. Metric backfill identity, claim_manifest.json verification & unanchored prose drift audit
     report_path = output_dir / "analysis_report.md"

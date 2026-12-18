@@ -990,6 +990,52 @@ def _inspect_group_hierarchy(grp_shp, slide_idx: int, obj_id: str) -> dict[str, 
     }
 
 
+def _loose_diagram(slide, page, sw, sh):
+    """Find editable non-placeholder nodes in the body and connectors between them.
+    Do not absorb the title, background, a caption textbox or a connector to an
+    external object. Keep child order so original line crossings remain unchanged.
+    """
+    pool=[]
+    for s in slide.shapes:
+        if s.is_placeholder or s.shape_type not in (MSO_SHAPE_TYPE.AUTO_SHAPE,MSO_SHAPE_TYPE.FREEFORM):
+            continue
+        if int(s.top or 0)<sh*.16 or (s.top or 0)+(s.height or 0)>sh*.93 or (s.width or 0)>sw*.93:
+            continue
+        if s.has_text_frame and s.text.strip() and s.width and s.height:
+            pool.append(s)
+    if len(pool)<2:
+        return None
+    picked={int(s.shape_id) for s in pool}
+    left=min(s.left for s in pool)
+    top=min(s.top for s in pool)
+    right=max(s.left+s.width for s in pool)
+    bottom=max(s.top+s.height for s in pool)
+    links=[]
+    for s in slide.shapes:
+        if s.shape_type==MSO_SHAPE_TYPE.LINE:
+            refs=[int(v.get("id")) for v in s._element.iter()
+                  if v.tag.split("}")[-1] in {"stCxn","endCxn"} and (v.get("id") or "").isdigit()]
+            if refs and not set(refs).issubset(picked):
+                continue
+            if not refs and not (left<=s.left<=s.left+s.width<=right and top<=s.top<=s.top+s.height<=bottom):
+                continue
+            picked.add(int(s.shape_id))
+            links.append({"connector_id":s.shape_id,"endpoints":refs})
+        elif s.shape_type==MSO_SHAPE_TYPE.AUTO_SHAPE and not s.is_placeholder and not s.text.strip():
+            # Preserve arrow primitives inside the cluster without swallowing a page backdrop.
+            if left<=s.left<=s.left+s.width<=right and top<=s.top<=s.top+s.height<=bottom:
+                picked.add(int(s.shape_id))
+    objects=[s for s in slide.shapes if s.shape_id in picked]
+    x=min(s.left for s in objects)
+    y=min(s.top for s in objects)
+    w=max(1,max(s.left+s.width for s in objects)-x)
+    h=max(1,max(s.top+s.height for s in objects)-y)
+    return dict(object_id=f"SRC_S{page}_SHP{pool[0].shape_id}_FLOW",shape_id=pool[0].shape_id,
+        source_slide=page,name="Editable process",member_shape_ids=[s.shape_id for s in objects],
+        orig_bbox_emu=[x,y,w,h],aspect_ratio=w/h,nested_subgroup_count=0,connectors=links,
+        texts=[s.text.strip() for s in pool],transplant_via_opc=True)
+
+
 def inspect_starting_deck(deck_path: Path, media_out_dir: Path) -> dict[str, Any]:
     """Extract an immutable inventory of all slides, stable object IDs, OPC dependencies, rich runs, and notes."""
     media_out_dir.mkdir(parents=True, exist_ok=True)
@@ -1052,8 +1098,18 @@ def inspect_starting_deck(deck_path: Path, media_out_dir: Path) -> dict[str, Any
             "defects": [],
         }
 
+        flow=_loose_diagram(sld,idx,sw,sh)
+        members=set()
+        if flow:
+            members=set(flow["member_shape_ids"])
+            bkt["diagram_groups"].append(flow)
+            bkt["object_ids"].append(flow["object_id"])
+            object_catalog[flow["object_id"]]={"kind":"diagram_group","slide":idx,
+                "shape_id":flow["shape_id"],"name":flow["name"],"member_shape_ids":flow["member_shape_ids"]}
         for shp_i, shp in enumerate(sld.shapes):
             shp_id = int(getattr(shp, "shape_id", shp_i + 1))
+            if shp_id in members:
+                continue
             obj_id = f"SRC_S{idx}_SHP{shp_id}"
             l, t, w, h = int(shp.left or 0), int(shp.top or 0), int(shp.width or 0), int(shp.height or 0)
             if l < -EMU_PER_PT or t < -EMU_PER_PT or (l + w) > sw + EMU_PER_PT or (t + h) > sh + EMU_PER_PT:

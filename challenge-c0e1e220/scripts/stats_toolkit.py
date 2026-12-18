@@ -89,6 +89,7 @@ from data_loader import (  # noqa: E402
     make_stable_dataset_id,
     merge_scoped_dictionaries,
     parse_dictionary_from_metadata_files,
+    bind_case_dictionary,
     reconcile_and_select_authoritative_datasets,
 )
 
@@ -1597,6 +1598,22 @@ def render_markdown_report(
         failed_gtests = [g for g in all_gtests if g.get("status") != "ok"]
 
         if ok_gtests or failed_gtests:
+            if any(g.get("group_accounting") for g in all_gtests):
+                lines += ["### Group denominators before testing",
+                          "Blank group labels are excluded first. Missing responses include nonnumeric and nonfinite values. Finite counts describe availability even where inference is unavailable.",
+                          "", "| Feature | Group variable | Level | Assigned | Missing response | Finite |",
+                          "| --- | --- | --- | ---: | ---: | ---: |"]
+                for test in all_gtests:
+                    account = test.get("group_accounting")
+                    if not account:
+                        continue
+                    fields = [str(test[key]).replace("|", "&#124;") for key in ("target_col", "group_col")]
+                    prefix = f"| {fields[0]} | {fields[1]} |"
+                    for level, counts in account["by_group"].items():
+                        level = str(level).replace("|", "&#124;").replace("\n", " ")
+                        lines.append(f"{prefix} {level} | {counts['n_total']} | {counts['n_missing']} | {counts['n_valid']} |")
+                    lines.append(f"{prefix} **Total input {account['n_input']}, unassigned {account['n_group_missing']}** | {account['n_input'] - account['n_group_missing']} | {account['n_response_missing_or_nonfinite_in_assigned']} | {account['n_valid']} |")
+                lines.append("")
             if ok_gtests:
                 lines.extend(
                     [
@@ -2278,6 +2295,8 @@ def run_case_pipeline(
                     ),
                 }
             )
+
+    scoped_dict = bind_case_dictionary(case_path,raw_datasets,scoped_dict)
 
     # Stage 3: Clean & profile candidates, then reconcile mirrors & select authoritative dataset(s)
     role_overrides = {

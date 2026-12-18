@@ -31,6 +31,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ingest_profiler import (
+    normalize_unit_glyphs,
     FULLWIDTH_TRANSLATION,
     INVISIBLE_CHARS_RE,
     POSITIVE_UNIT_TOKEN_RE,
@@ -393,6 +394,7 @@ def canonicalize_unit(raw_unit: str | None) -> str | None:
         return None
     repaired, _ = repair_mojibake_string(str(raw_unit))
     u = INVISIBLE_CHARS_RE.sub("", repaired).translate(FULLWIDTH_TRANSLATION).strip().strip("[]()")
+    u = normalize_unit_glyphs(u)
     u = re.sub(r"\s+", " ", u)
     if not u or u.lower() in {"-", "—", "–", "none", "na", "n/a", "dimensionless", "无量纲"}:
         return None
@@ -2150,6 +2152,7 @@ def _execute_cleaning_under_50digit_ctx(
                     allowed_values=col_allowed_vals,
                     extra_invalid_tokens=col_invalid_toks,
                     extra_nd_tokens=col_nd_toks,
+                    numeric_codes=is_num_declared,
                 )
                 cat = token_info["category"]
                 cell_faults = list(token_info.get("faults", []))
@@ -3885,6 +3888,14 @@ def _execute_cleaning_under_50digit_ctx(
                 final_detail_rows.append(grp[0])
                 continue
 
+            # Keep a workorder with an underspecified key from collapsing two
+            # different quantities into one row under source priority/merging.
+            for rule in columns_spec.values():
+                selector = rule.get("metric_by")
+                if selector and len({str(item["raw_snapshot"].get(selector) or "").strip() for item in grp}) > 1:
+                    raise ValueError(f"Ambiguous primary_key {pk_val!r}: several {selector!r} values in a duplicate group. "
+                                     "Check the table grain and include the metric in the key if the dictionary supports it. "
+                                     "Use a non-deduplicating plan if the key is unknown.")
             ranked = sorted(grp, key=_row_rank_key)
             winner = ranked[0]
 

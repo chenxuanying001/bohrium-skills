@@ -41,6 +41,7 @@ from pptx.util import Emu, Pt
 
 from slide_planner import estimate_wrapped_lines
 from template_inspector import (
+    _inspect_rich_runs,
     DEMO_TEXT_MARKERS,
     EMU_PER_PT,
     NS,
@@ -260,6 +261,37 @@ def _set_outer_xfrm_box(el: Any, left: int, top: int, width: int, height: int) -
             xfrm.append(ext)
         ext.set("cx", str(int(width)))
         ext.set("cy", str(int(height)))
+
+
+def _editable_diagram(src_slide, obj):
+    """Make a single in-memory p:grpSp before remapping XML IDs and relationships.
+    Child coordinates, editable text, arrow styling and connector endpoints survive.
+    """
+    from types import SimpleNamespace
+    parts={int(s.shape_id):s for s in src_slide.shapes}
+    ids=list(map(int,obj["member_shape_ids"]))
+    if len(set(ids))!=len(ids) or not set(ids).issubset(parts):
+        raise ValueError("Source diagram members changed. Inspect the starting deck again.")
+    group=OxmlElement("p:grpSp")
+    def child(parent,tag,**attrs):
+        el=OxmlElement(tag)
+        for k,v in attrs.items():
+            el.set(k,str(int(v) if isinstance(v,int) else v))
+        parent.append(el)
+        return el
+    nv=child(group,"p:nvGrpSpPr")
+    child(nv,"p:cNvPr",id=max(parts)+1,name="Editable process")
+    child(nv,"p:cNvGrpSpPr")
+    child(nv,"p:nvPr")
+    xfrm=child(child(group,"p:grpSpPr"),"a:xfrm")
+    x,y,w,h=obj["orig_bbox_emu"]
+    child(xfrm,"a:off",x=x,y=y)
+    child(xfrm,"a:ext",cx=w,cy=h)
+    child(xfrm,"a:chOff",x=x,y=y)
+    child(xfrm,"a:chExt",cx=w,cy=h)
+    for shp_id in ids:
+        group.append(copy.deepcopy(parts[shp_id]._element))
+    return SimpleNamespace(_element=group)
 
 
 def _transplant_source_shape(
@@ -709,6 +741,47 @@ def _place_aspect_locked_figure(
     }
 
 
+def _source_table_text(tbl_spec, source_slides):
+    """Rebind styles to actual slide cells. Never use stale source text over an edit."""
+    source=(source_slides or {}).get(tbl_spec.get("source_slide"))
+    if source is None or not tbl_spec.get("transplant_via_opc"):
+        return {},[]
+    sid=tbl_spec.get("shape_id")
+    match=next((obj for obj in source.shapes if obj.shape_id==sid and obj.has_table),None)
+    if match is None:
+        return {},[{"reason":"missing_source_table"}]
+    rows=tbl_spec.get("rows") or []
+    table=match.table
+    if len(rows)!=len(table.rows) or any(len(row)!=len(table.columns) for row in rows):
+        return {},[{"reason":"table_shape_changed"}]
+    rich={}
+    needs_review=[]
+    compact=lambda text:" ".join(str(text).split())
+    for r,row in enumerate(rows):
+        for c,value in enumerate(row):
+            cell=table.cell(r,c)
+            if cell.is_spanned:
+                continue
+            paragraphs=_inspect_rich_runs(cell.text_frame,source.part)
+            if not paragraphs:
+                continue
+            if not (len(paragraphs)>1 or any(p["has_rich_formatting"] or any(
+                    run["bold"] for run in p["runs"]) for p in paragraphs)):
+                continue
+            replay=" ".join("".join(run["text"] for run in p["runs"]) for p in paragraphs)
+            loc={"row":r+1,"column":c+1}
+            if compact(value)!=compact(cell.text) or compact(replay)!=compact(value):
+                needs_review.append({**loc,"reason":"edited_or_nonliteral_cell"})
+                continue
+            for p in paragraphs:
+                for run in p["runs"]:
+                    if run.get("hyperlink") and not run["hyperlink"].startswith(("https://","http://","mailto:")):
+                        run["hyperlink"]=None
+                        needs_review.append({**loc,"reason":"unsupported_link"})
+            rich[(r,c)]=paragraphs
+    return rich,needs_review
+
+
 def _place_styled_table(
     slide,
     tbl_spec: dict[str, Any],
@@ -723,12 +796,14 @@ def _place_styled_table(
     accent_hex: str,
     text_hex: str,
     is_dark_bg: bool,
+    source_slides=None,
 ) -> dict[str, Any]:
     """Render styled native PowerPoint table with bounded column widths and per-row wrapped height measurement."""
     rows_data = tbl_spec.get("rows", [])
     if not rows_data:
         return {"fits": True, "required_pt": 0.0, "available_pt": round(box_h / EMU_PER_PT, 1)}
 
+    cell_text, cell_review = _source_table_text(tbl_spec,source_slides)
     n_rows = len(rows_data)
     n_cols = max(1, max(len(r) for r in rows_data))
     cap_text = tbl_spec.get("formatted_caption", "")
@@ -795,7 +870,9 @@ def _place_styled_table(
             rs, cs = merge_span_map.get((r_i, c_i), (1, 1))
             span_w_emu = sum(raw_col_w[c_i:min(n_cols, c_i + cs)])
             span_w_pt = max(24.0, span_w_emu / EMU_PER_PT - 8.0)
-            lines_c = estimate_wrapped_lines(val, span_w_pt, cell_pt)
+            paragraphs=cell_text.get((r_i,c_i))
+            lines_c=(sum(max(1,estimate_wrapped_lines(p["text"],span_w_pt,cell_pt)) for p in paragraphs)
+                     if paragraphs else estimate_wrapped_lines(val, span_w_pt, cell_pt))
             lines_per_row = int((lines_c + rs - 1) // max(1, rs))
             max_lines_r = max(max_lines_r, lines_per_row)
         req_row_pt = max_lines_r * (cell_pt * 1.22) + 6.0
@@ -845,14 +922,26 @@ def _place_styled_table(
             tf.word_wrap = True
             tf.margin_left, tf.margin_right = Pt(4), Pt(4)
             tf.margin_top, tf.margin_bottom = Pt(2), Pt(2)
-            p = tf.paragraphs[0]
-            p.alignment = PP_ALIGN.CENTER if c_i > 0 else PP_ALIGN.LEFT
-            run = p.add_run()
-            run.text = val
-            _set_run_openxml_style(run, cell_pt, (r_i == 0), latin_font, ea_font, hdr_fg if r_i == 0 else text_hex, "")
+            paras=cell_text.get((r_i,c_i)) or [{"runs":[{"text":val}]}]
+            for pidx,para in enumerate(paras):
+                p=tf.paragraphs[0] if pidx==0 else tf.add_paragraph()
+                p.alignment=PP_ALIGN.CENTER if c_i>0 else PP_ALIGN.LEFT
+                p.space_before=p.space_after=Pt(0)
+                p.line_spacing=1.0
+                for style in para["runs"]:
+                    run=p.add_run()
+                    run.text=style["text"]
+                    link=style.get("hyperlink")
+                    _set_run_openxml_style(run,cell_pt,r_i==0 or bool(style.get("bold")),latin_font,
+                        ea_font,hdr_fg if r_i==0 else text_hex,"",italic=bool(style.get("italic")),
+                        baseline=int(style.get("baseline",0)),hyperlink_url=link,slide_part=slide.part)
+                    if link:
+                        run.font.underline=True
 
     return {
         "fits": fits,
+        "source_cell_styles":{"source_object":tbl_spec.get("object_id"),
+            "cells_preserved":[[r+1,c+1] for r,c in cell_text],"manual_review":cell_review},
         "required_pt": round(total_req_emu / EMU_PER_PT, 1),
         "available_pt": round(avail_h / EMU_PER_PT, 1),
     }
@@ -1322,6 +1411,7 @@ def adapt_presentation_to_template(
         # 2. Render Non-Cover Subtitle (if present!) so non-cover subtitles are NEVER dropped!
         embedded_figs_meta: list[dict[str, Any]] = []
         embedded_charts_meta: list[dict[str, Any]] = []
+        table_style_records=[]
         embedded_groups_count = 0
         embedded_smartart_count = 0
         body_font_recorded = None
@@ -1419,6 +1509,8 @@ def adapt_presentation_to_template(
                     src_sld = src_slide_lookup[src_s_no]
                     src_shp = next((s_o for s_o in src_sld.shapes if int(getattr(s_o, "shape_id", -1)) == int(src_sh_id)), None)
                     if src_shp is not None:
+                        if vk=="group" and vobj.get("member_shape_ids"):
+                            src_shp=_editable_diagram(src_sld,vobj)
                         target_b = (cl, ct, cw, ch)
                         if vk == "group" and vobj.get("aspect_ratio"):
                             g_ar = float(vobj["aspect_ratio"])
@@ -1512,12 +1604,19 @@ def adapt_presentation_to_template(
                     rem_left_h = max(int(64 * EMU_PER_PT), safe_t + safe_h - cur_top)
                 per_tbl_h = rem_left_h // max(1, len(tables))
                 for t_i, tbl_item in enumerate(tables):
-                    tf_res = _place_styled_table(slide, tbl_item, safe_l, cur_top + t_i * per_tbl_h, left_w, per_tbl_h - int(3 * EMU_PER_PT), sw, sh, min_lat, min_ea, accent_hex, tx_hex, is_dark)
+                    tf_res = _place_styled_table(slide, tbl_item, safe_l, cur_top + t_i * per_tbl_h, left_w, per_tbl_h - int(3 * EMU_PER_PT), sw, sh, min_lat, min_ea, accent_hex, tx_hex, is_dark,source_slides=src_slide_lookup)
+                    if "source_cell_styles" in tf_res:
+                        table_style_records.append(tf_res["source_cell_styles"])
+                        for item in tf_res["source_cell_styles"]["manual_review"]:
+                            deviations.append({"slide":idx,"kind":"table_text_review","object_id":tbl_item.get("object_id"),
+                                               "detail":str(item)})
                     if not tf_res["fits"]:
                         fit_failures.append({"slide": idx, "object": f"table_{t_i+1}", "required_pt": tf_res["required_pt"], "available_pt": tf_res["available_pt"]})
                 _render_visual_stack(right_l, safe_t, right_w, safe_h)
 
-            elif (len(figs) + len(charts) + len(d_groups) + len(smartarts)) >= 2:
+            elif ((len(figs) + len(charts) + len(d_groups) + len(smartarts)) >= 2
+                  or (len(d_groups)==1 and d_groups[0].get("member_shape_ids")
+                      and d_groups[0].get("aspect_ratio",0)>=1.45 and len(bullets)<=3)):
                 cur_top = safe_t
                 rem_h = safe_h
                 if bullets:
@@ -1579,7 +1678,12 @@ def adapt_presentation_to_template(
                     rem_h = max(int(80 * EMU_PER_PT), safe_t + safe_h - cur_top)
                 per_t_h = rem_h // max(1, len(tables))
                 for t_idx, tbl_item in enumerate(tables):
-                    tf_res = _place_styled_table(slide, tbl_item, safe_l, cur_top + t_idx * per_t_h, safe_w, per_t_h - int(3 * EMU_PER_PT), sw, sh, min_lat, min_ea, accent_hex, tx_hex, is_dark)
+                    tf_res = _place_styled_table(slide, tbl_item, safe_l, cur_top + t_idx * per_t_h, safe_w, per_t_h - int(3 * EMU_PER_PT), sw, sh, min_lat, min_ea, accent_hex, tx_hex, is_dark,source_slides=src_slide_lookup)
+                    if "source_cell_styles" in tf_res:
+                        table_style_records.append(tf_res["source_cell_styles"])
+                        for item in tf_res["source_cell_styles"]["manual_review"]:
+                            deviations.append({"slide":idx,"kind":"table_text_review","object_id":tbl_item.get("object_id"),
+                                               "detail":str(item)})
                     if not tf_res["fits"]:
                         fit_failures.append({"slide": idx, "object": f"table_{t_idx+1}", "required_pt": tf_res["required_pt"], "available_pt": tf_res["available_pt"]})
 
@@ -1672,6 +1776,7 @@ def adapt_presentation_to_template(
                 ntf.text = notes_text
 
         slide_records.append({
+            "table_text_fidelity":table_style_records,
             "slide_number": idx,
             "source_slide_number": s_spec.get("source_slide_number"),
             "source_slide_numbers": s_spec.get("source_slide_numbers", [s_spec["source_slide_number"]] if s_spec.get("source_slide_number") else []),

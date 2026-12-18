@@ -1245,45 +1245,66 @@ def reconcile_data_fidelity(
                 mismatches.append(
                     f"Panel {pid} heatmap feature coverage mismatch: rendered={sorted(cols_h)} vs source/plan={sorted(expected_hm_cols)}"
                 )
-            sub_h = clean_df[cols_h].dropna()
-            if len(sub_h) != int(p.get("n_analyzed", -1)):
-                mismatches.append(f"Panel {pid} heatmap n mismatch: {p.get('n_analyzed')} vs {len(sub_h)}")
-            method = p.get("corr_method", "pearson")
-            rec_mat = sub_h.corr(method=method).fillna(0.0).to_numpy(dtype=float, copy=True)
-            np.fill_diagonal(rec_mat, 1.0)
-            man_mat = np.asarray(p.get("corr_matrix", []), dtype=float)
-            if rec_mat.shape != man_mat.shape:
+            sub_h = clean_df[cols_h].replace([np.inf,-np.inf],np.nan).dropna()
+            if len(sub_h)!=int(p.get("n_analyzed",-1)) or p.get("excluded_incomplete_n")!=len(clean_df)-len(sub_h):
+                mismatches.append(f"Panel {pid} heatmap complete or excluded row count is incorrect")
+            method=p.get("corr_method","pearson")
+            m_dim=len(cols_h)
+            rec_mat=sub_h.corr(method=method,min_periods=3).to_numpy(dtype=float,copy=True)
+            pvals=[]
+            for i,col in enumerate(cols_h):
+                u=sub_h[col].to_numpy(dtype=float)
+                if u.size<3 or np.min(u)==np.max(u):
+                    rec_mat[i,:]=np.nan
+                    rec_mat[:,i]=np.nan
+                for j in range(i):
+                    v=sub_h[cols_h[j]].to_numpy(dtype=float)
+                    if len(u)<3 or np.min(u)==np.max(u) or np.min(v)==np.max(v):
+                        continue
+                    corr,pv=(stats.spearmanr(u,v) if method=="spearman" else stats.pearsonr(u,v))
+                    if math.isfinite(float(pv)):
+                        pvals.append((pv,i,j))
+            holm=np.full((m_dim,m_dim),np.nan)
+            running=0.0
+            for rank,(prob,i,j) in enumerate(sorted(pvals)):
+                running=min(1.,max(running,float(prob)*(len(pvals)-rank)))
+                holm[i,j]=holm[j,i]=running
+            reported=np.asarray(p.get("p_holm_matrix",[]),dtype=float)
+            if (len(pvals)!=p.get("holm_family_size") or reported.shape!=holm.shape or
+                    not np.allclose(reported,holm,equal_nan=True,atol=1e-12,rtol=1e-8)):
+                mismatches.append(f"Panel {pid} heatmap Holm family or adjusted p values disagree with source")
+            man_mat=np.asarray(p.get("corr_matrix",[]),dtype=float)
+            if rec_mat.shape!=man_mat.shape:
                 mismatches.append(f"Panel {pid} heatmap matrix shape mismatch")
             else:
-                diff = float(np.max(np.abs(rec_mat - man_mat)))
-                max_diff = max(max_diff, diff)
-                if diff > 1e-4:
-                    mismatches.append(f"Panel {pid} heatmap correlation matrix discrepancy={diff}")
-
-                # Verify ACTUAL rendered SVG `<text>` annotations cell-by-cell against SQL-recomputed `rec_mat`!
+                if not np.array_equal(np.isnan(rec_mat),np.isnan(man_mat)):
+                    mismatches.append(f"Panel {pid} heatmap undefined/finite mask changed")
+                if not np.allclose(rec_mat,man_mat,rtol=1e-6,atol=1e-6,equal_nan=True):
+                    mismatches.append(f"Panel {pid} heatmap correlation matrix discrepancy")
+                finite=np.isfinite(rec_mat)&np.isfinite(man_mat)
+                if finite.any():
+                    max_diff=max(max_diff,float(np.max(np.abs(rec_mat[finite]-man_mat[finite]))))
                 if svg_ok:
-                    disp_mode = p.get("display_mode", "full_square")
-                    hm_map = {tb["gid"]: tb["text"] for tb in text_boxes if tb["gid"].startswith(f"panel_{p_idx}_hmcell_")}
-                    m_dim = rec_mat.shape[0]
-                    for r_i in range(m_dim):
-                        for c_j in range(m_dim):
-                            if disp_mode == "lower_triangle_with_diagonal" and c_j > r_i:
+                    disp_mode=p.get("display_mode","full_square")
+                    hm_map={tb["gid"]:tb["text"] for tb in text_boxes if tb["gid"].startswith(f"panel_{p_idx}_hmcell_")}
+                    for i in range(m_dim):
+                        for j in range(m_dim):
+                            if disp_mode=="lower_triangle_with_diagonal" and j>i:
                                 continue
-                            cell_gid = f"panel_{p_idx}_hmcell_{r_i}_{c_j}"
-                            if cell_gid not in hm_map:
-                                mismatches.append(f"Panel {pid} exported SVG missing heatmap cell annotation '{cell_gid}'")
-                                continue
-                            raw_cell_txt = hm_map[cell_gid].replace("−", "-")
-                            m_num = re.match(r"^([+-]?\d+(?:\.\d+)?)", raw_cell_txt)
-                            if not m_num:
-                                mismatches.append(f"Panel {pid} exported SVG cell '{cell_gid}' non-numeric text '{raw_cell_txt}'")
-                                continue
-                            svg_val = float(m_num.group(1))
-                            if abs(svg_val - float(rec_mat[r_i, c_j])) > 0.011:
-                                mismatches.append(
-                                    f"Panel {pid} exported SVG cell ({r_i},{c_j}) text '{raw_cell_txt}' != source correlation {rec_mat[r_i, c_j]:.3f}"
-                                )
-
+                            cell=f"panel_{p_idx}_hmcell_{i}_{j}"
+                            actual=hm_map.get(cell,"").replace("−","-").strip()
+                            value=rec_mat[i,j]
+                            adjusted=holm[i,j]
+                            marker=""
+                            if p.get("stars_drawn_in_cells") and np.isfinite(adjusted):
+                                marker="***" if adjusted<.001 else "**" if adjusted<.01 else "*" if adjusted<.05 else ""
+                            if not np.isfinite(value):
+                                valid=actual=="NA"
+                            else:
+                                text=re.fullmatch(r"([+-]?\d+\.\d{2})([*]{0,3})",actual)
+                                valid=text and abs(float(text[1])-value)<=.00500001 and text[2]==marker
+                            if not valid:
+                                mismatches.append(f"Panel {pid} exported SVG heatmap cell {cell}: value or stars inconsistent with source")
             cb = p.get("colorbar", {})
             if cb.get("vmin") != -1.0 or cb.get("vmax") != 1.0:
                 mismatches.append(f"Panel {pid} correlation heatmap colorbar must be anchored at [-1.0, 1.0]")
@@ -1345,6 +1366,8 @@ def audit_caption_completeness(caption_path: Path, manifest: dict[str, Any]) -> 
             has_own_n = (f"N = {n_exp}" in sec) or (f"n = {n_exp}" in sec) or (f"max N = {n_exp}" in sec)
             if not has_own_n:
                 per_panel_failures.append(f"{pid}:missing_own_population_N={n_exp}")
+        if ptype=="correlation_heatmap" and p.get("unavailable_columns") and "NA indicates" not in sec:
+            per_panel_failures.append(f"{pid}:missing_undefined_correlation_note")
         if "unit:" not in sec.lower() and "单位" not in sec:
             per_panel_failures.append(f"{pid}:missing_unit_declaration")
         if manifest_filename not in sec:
@@ -1409,8 +1432,11 @@ def _compare_panel_numeric_parity(orig_p: dict[str, Any], rep_p: dict[str, Any],
     elif ptype == "correlation_heatmap":
         m1 = np.asarray(orig_p.get("corr_matrix", []), dtype=float)
         m2 = np.asarray(rep_p.get("corr_matrix", []), dtype=float)
-        if m1.shape != m2.shape or (m1.size > 0 and float(np.max(np.abs(m1 - m2))) > tol):
+        if m1.shape != m2.shape or not np.allclose(m1,m2,equal_nan=True,rtol=0,atol=tol):
             issues.append(f"Panel {pid} correlation matrix drift in replay")
+        for key in ("p_holm_matrix","holm_family_size","excluded_incomplete_n","unavailable_columns"):
+            if orig_p.get(key)!=rep_p.get(key):
+                issues.append(f"Panel {pid} replay mismatch for {key}")
     return issues
 
 

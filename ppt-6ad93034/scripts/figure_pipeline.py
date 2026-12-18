@@ -308,14 +308,23 @@ def replot_chart(fig_spec: dict[str, Any], output_png: Path, base_dir: Path | No
     lim_spec = fig_spec.get("x_lim") if (chart_type in {"horizontal_bar", "ablation_bar"} and fig_spec.get("x_lim")) else fig_spec.get("y_lim")
     if isinstance(lim_spec, list) and len(lim_spec) == 2:
         l0, l1 = float(lim_spec[0]), float(lim_spec[1])
+        if not (math.isfinite(l0) and math.isfinite(l1) and l0<l1):
+            raise ValueError("Axis bounds must be a finite increasing pair.")
         if l0 > data_min + 1e-9 or l1 < data_max - 1e-9:
             raise ValueError(f"Axis limit [{l0}, {l1}] clips plotted data extrema [{data_min:g}, {data_max:g}].")
+        if chart_type in {"bar","grouped_bar","horizontal_bar","ablation_bar"}:
+            if (l0>0 or l1<0) and not fig_spec.get("preserve_axis_limits"):
+                l0,l1=min(0.0,l0),max(0.0,l1)
+            elif l0>0 or l1<0:
+                truncated_baseline_note=f" (truncated axis {l0:g} to {l1:g})"
+                ax.text(0.99,0.99,f"Axis {l0:g}–{l1:g} (zero omitted)",ha='right',va='top',
+                        transform=ax.transAxes,fontsize=8.5*font_scale,color='#782C1C',
+                        bbox=dict(boxstyle='round,pad=0.2',fc='#FFF7ED',ec='none'),zorder=12)
         if chart_type in {"horizontal_bar", "ablation_bar"}:
             ax.set_xlim(l0, l1)
         else:
             ax.set_ylim(l0, l1)
-        if l0 > 0 and chart_type in {"grouped_bar", "bar", "horizontal_bar", "ablation_bar"}:
-            truncated_baseline_note = f" (axis baseline={l0:g})"
+
     else:
         if chart_type in {"horizontal_bar", "ablation_bar"}:
             xmin, xmax = ax.get_xlim()
@@ -341,6 +350,7 @@ def replot_chart(fig_spec: dict[str, Any], output_png: Path, base_dir: Path | No
 
     output_png.parent.mkdir(parents=True, exist_ok=True)
     fig.tight_layout(rect=(0.0, 0.03 if footer_note else 0.0, 1.0, 1.0))
+    actual_bounds=ax.get_xlim() if chart_type in {"horizontal_bar","ablation_bar"} else ax.get_ylim()
     fig.savefig(str(output_png), dpi=dpi, facecolor="#FFFFFF")
     plt.close(fig)
 
@@ -351,6 +361,7 @@ def replot_chart(fig_spec: dict[str, Any], output_png: Path, base_dir: Path | No
 
     return {
         "figure_id": fig_spec.get("figure_id", output_png.stem),
+        "value_axis": {"requested":lim_spec,"rendered":[float(v) for v in actual_bounds],"warning":truncated_baseline_note.strip()},
         "provenance_mode": data_meta["provenance_mode"],
         "data_file": data_meta.get("path"),
         "data_file_sha256": data_meta.get("sha256"),

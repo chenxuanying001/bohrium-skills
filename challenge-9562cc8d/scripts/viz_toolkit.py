@@ -244,6 +244,51 @@ def _panel_index(df, manifest: dict[str,Any], cleaned_name: str) -> list[dict[st
         elif kind in {"cross_sectional_stratum_points","bivariate_ols_scatter","target_distribution_diagnostic"} and x in df and y in df:
             rec.update(index(np.isfinite(num(x)) & np.isfinite(num(y)),p.get("n_analyzed")))
             rec.update(predictor=x,response=y)
+        elif kind=="standardized_zscore_profile" and p.get("group_col") in df:
+            gcol=p["group_col"]
+            labels=df[gcol].astype(str).to_numpy()
+            eligible=df[gcol].notna().to_numpy()
+            rec.update(group=gcol,feature_cells=[], **index(eligible,p.get("n_analyzed")))
+            # Missing values differ by feature. Never substitute cohort N for a point's denominator.
+            for feat in p.get("features",[]):
+                if feat not in df:
+                    raise ValueError(f"Missing profile column in export: {feat}")
+                values=num(feat)
+                available=eligible & np.isfinite(values)
+                valid=values[available]
+                mu=float(valid.mean()) if valid.size else None
+                sd=float(valid.std(ddof=1)) if valid.size>=2 else None
+                for g in p.get("group_summaries",[]):
+                    member=eligible & (labels==str(g["group"]))
+                    mask=available & member
+                    expected=g["feature_z_summaries"][feat]
+                    entry=index(mask,expected["n"])
+                    observed=values[mask]
+                    entry.pop("excluded_records",None)
+                    entry.update(feature=feat, label=g["group"], cohort_n=int(member.sum()),
+                                 missing_in_group=runs(member & ~available),
+                                 raw_mean=float(observed.mean()) if observed.size else None,
+                                 standardized_mean=None)
+                    if observed.size and sd is not None and sd>1e-12:
+                        z=float((entry["raw_mean"]-mu)/sd)
+                        entry.update(standardized_mean=z,
+                            mean_matches=bool(np.isclose(z,expected["z_mean"],rtol=1e-8,atol=1e-8)))
+                    if not entry["count_matches"] or entry.get("mean_matches") is False:
+                        raise ValueError(f"Profile row replay failed: {feat} / {g['group']}")
+                    rec["feature_cells"].append(entry)
+        elif kind=="correlation_heatmap":
+            cols=p["columns"]
+            mask=np.logical_and.reduce([np.isfinite(num(c)) for c in cols])
+            rec.update(index(mask,p["n_analyzed"]))
+            if not rec["count_matches"]:
+                raise ValueError("Correlation heatmap row mask disagrees with the figure")
+            rec.update(columns=cols,scope="listwise across displayed columns",pairs=[])
+            for i,first in enumerate(cols):
+                for j in range(i+1,len(cols)):
+                    value=p["corr_matrix"][i][j]
+                    rec["pairs"].append({"x":first,"y":cols[j],"method":p["corr_method"],
+                        "r":value,"p_holm":p["p_holm_matrix"][i][j],"n":rec["complete_n"],
+                        "estimable":value is not None})
         elif kind=="predictor_association_forest" and p.get("target_col") in df:
             y=p["target_col"]
             rec.update(response=y,paired_samples=[])
@@ -363,9 +408,15 @@ def _build_scientific_finding_summary(
             )
 
     if rendered_records:
+        for rec in rendered_records:
+            for matrix in rec["manifest"].get("panels",[]):
+                if matrix.get("panel_type")=="correlation_heatmap":
+                    sections.append(f"{rec['figure_stem']}: {matrix['n_analyzed']} complete observations, "
+                        f"{matrix.get('excluded_incomplete_n',0)} excluded, "
+                        f"{matrix.get('holm_family_size',0)} tested pairs. NA is not zero.")
         fig_descs = [
             f"{rec['figure_stem']} ({rec['manifest']['recommended_chart']}, {rec['manifest']['target_width_mm']:.0f} mm, "
-            f"7-gate audit passed={rec['audit']['passed']})"
+            f"analysis rows={rec.get('population_n','see manifest')}, 7-gate audit passed={rec['audit']['passed']})"
             for rec in rendered_records
         ]
         sections.append("Rendered figures: " + "; ".join(fig_descs) + ".")
@@ -522,6 +573,11 @@ def _populate_contract_payload(
     anomalies_list = audit_report.get("anomalies", [])
     anom_txt = "; ".join(f"{a['type']}: {a['handling_rule']}" for a in anomalies_list) or "No anomalies detected."
     finding_summary = _build_scientific_finding_summary(audit_report, primary_decision, rendered_records)
+    underlying=stat_summary.get("source_population") or {}
+    if underlying.get("table")=="source_cleaned_data.csv":
+        finding_summary=(f"First figure uses {stat_summary['rows_cleaned']} analysis rows. "
+                         f"The source relation has {underlying['rows_after_cleaning']} cleaned rows before the figure override. "
+                         "Per-figure SQL and row locators: statistical_summary.json. " + finding_summary)
 
     stage_name = "viz_toolkit_figures_audited" if rendered_records else "viz_toolkit_stats_checkpoint"
     cur_rev = current_revision_token(state)
@@ -1061,6 +1117,23 @@ def execute_end_to_end(
 
         # Compute primary decision immediately for early checkpoint
         j0 = figure_jobs[0]
+        # The first figure is the population described in the primary summary. Preserve
+        # the original relation for later jobs, which may intentionally use another grain.
+        source_population = clean_df, audit_report, pre_dedup_df
+        scope_changed = bool(j0.get("sql_override") or
+                             (j0.get("dedup_policy_override") or dedup_policy) != dedup_policy)
+        if scope_changed:
+            primary_raw, primary_prov = load_scientific_dataset(
+                chosen_data, table=table, sql=j0.get("sql_override") or sql, dict_paths=dict_files)
+            clean_df, audit_report, pre_dedup_df = profile_and_clean_dataframe_with_pre_dedup(
+                primary_raw, primary_prov, dedup_policy=j0.get("dedup_policy_override") or dedup_policy)
+            audit_report["runtime_versions"] = _runtime_versions()
+            audit_report["source_selection_note"] = cross_note
+            audit_report["scope"] = "first figure after job-specific query and duplicate policy"
+            source_population[0].to_csv(output_dir / "source_cleaned_data.csv", index=False, encoding="utf-8")
+            atomic_write_json(output_dir / "source_data_audit_report.json", source_population[1])
+            clean_df.to_csv(output_dir / "cleaned_data.csv", index=False, encoding="utf-8")
+            atomic_write_json(output_dir / "data_audit_report.json", audit_report)
         primary_decision = recommend_chart(
             clean_df,
             audit_report,
@@ -1128,6 +1201,14 @@ def execute_end_to_end(
         t_s = time.perf_counter()
         rendered_records: list[dict[str, Any]] = []
         stat_summary["panel_row_index"]=[]
+        stat_summary["analysis_populations"] = []
+        stat_summary["source_population"] = {
+            "rows_before_cleaning": source_population[1]["shape_raw"]["rows"],
+            "rows_after_cleaning": len(source_population[0]),
+            "table": "source_cleaned_data.csv" if scope_changed else "cleaned_data.csv",
+            "summary_figure": planned_stems[0],
+            "note": "The main summary follows the first plotted population. Each figure has its own row references."
+        }
         cache_modules={mod.name:sha256_file(mod) for mod in SCRIPT_DIR.glob("*.py") if mod.name not in {"self_benchmark.py","package_audit.py"}}
         jobs_to_execute = figure_jobs[:max_figure_jobs] if (max_figure_jobs is not None and max_figure_jobs >= 0) else figure_jobs
 
@@ -1136,13 +1217,15 @@ def execute_end_to_end(
             j_sql = job.get("sql_override")
             j_dedup = job.get("dedup_policy_override") or dedup_policy
 
-            if j_sql or j_dedup != dedup_policy:
+            if idx_j == 0:
+                j_df, j_audit, j_pre_dedup = clean_df, audit_report, pre_dedup_df
+            elif j_sql or j_dedup != dedup_policy:
                 j_raw, j_prov = load_scientific_dataset(chosen_data, table=table, sql=j_sql or sql, dict_paths=dict_files)
                 j_df, j_audit, j_pre_dedup = profile_and_clean_dataframe_with_pre_dedup(j_raw, j_prov, dedup_policy=j_dedup)
             else:
-                j_df, j_audit, j_pre_dedup = clean_df, audit_report, pre_dedup_df
+                j_df, j_audit, j_pre_dedup = source_population
 
-            if idx_j == 0 and not j_sql and j_dedup == dedup_policy:
+            if idx_j == 0:
                 j_decision = primary_decision
             else:
                 j_decision = recommend_chart(
@@ -1212,6 +1295,12 @@ def execute_end_to_end(
             if j_df is not clean_df:
                 table_name=f"{j_stem}_analysis_rows.csv"
                 j_df.to_csv(output_dir / table_name,index=False,encoding="utf-8")
+            stat_summary["analysis_populations"].append({
+                "figure":j_stem,"table":table_name,"table_sha256":sha256_file(output_dir / table_name),
+                "rows_before_cleaning":j_audit["shape_raw"]["rows"], "rows_after_cleaning":len(j_df),
+                "dedup_policy":j_dedup, "sql":j_audit["provenance"].get("executed_sql"),
+                "decision": "chart_decision.json" if idx_j == 0 else j_stem + "_decision.json",
+            })
             rows_index=_panel_index(j_df,j_manifest,table_name)
             stat_summary["panel_row_index"].extend(rows_index)
             man_sha = sha256_file(paths_j["manifest"])
@@ -1233,6 +1322,7 @@ def execute_end_to_end(
                 "figure_stem": j_stem,
                 "decision": j_decision,
                 "manifest": j_manifest,
+                "population_n":len(j_df),
                 "audit": j_fig_audit,
             })
 

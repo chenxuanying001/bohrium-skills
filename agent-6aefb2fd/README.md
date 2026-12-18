@@ -1,4 +1,16 @@
-# Scientific Multi-Step Data Analysis Orchestrator (`sci-multistep-analysis-orchestrator`)
+# 多步骤数据分析
+
+先看 `SKILL.md` 的最短流程。已有输入时按题目选择参数。独立验收可在作品根目录执行 `python3 -B examples/check_v5.py`，该测试使用合成材料，不依赖网络。
+
+同配方不同龄期混入训练和验证会夸大泛化能力。若分组时把数值统一舍入，差值很小的独立配方又会无声合并。单独给出一个交叉验证误差，读者无法确认哪些行真的留出了。
+
+先核对每个记录代表的对象，再将清洗表、分析、图和正文绑定到同一批原始索引。按可用配方列的数值元组分组，不额外舍入。每个候选保存留出预测向量、训练矩阵秩、各折样本量和重叠数。核验器从公开交付的清洗表重新取真实响应，分别重算分折和总体 RMSE、总体 MAE，拒绝缺失、重复或串组的索引。
+
+满秩是这里比较线性模型的前提。某折不支持完整参数，保留诊断并撤下该模型的留出指标。两个龄期下，含截距的线性和对数主效应空间相同，不判胜。内部交叉验证用于比较候选，仍需外部数据检验泛化。
+
+另见 `examples/replicate_demo.py` 和 `references/statistical_methodology_guide.md`。
+
+下文列出主要模块、依赖和命令参数。示例中的文件名与字段仅用于说明，实际取值由输入决定。
 
 Run `python3 examples/replicate_demo.py` for an offline end-to-end analysis with known counts. Use a fresh directory as an optional argument to retain the evidence. The walkthrough explains how 11 imported records yield 9 retained rows and 8 independent observations for the rate comparison.
 
@@ -7,27 +19,38 @@ A deterministic, stateful 5-stage scientific data analysis Skill and Python tool
 
 ---
 
-## 1. Repository Layout (14 Pure-Text UTF-8 Files)
+## 从分析报告复算
+
+打开 `analysis_report.md`，直接查看每幅 PNG，并从同一小节下载 PDF 或 SVG。相对链接随整个输出目录迁移。只复制 Markdown 会丢失依赖文件。
+
+第 5 阶段使用独立的标准库读取器从 `cleaned_dataset.csv` 复算 `descriptive_replay.csv`。只复算已报告的描述变量，按有限数字计数，按样本标准差计算标准误，使用包含端点的线性插值四分位数。每列同时给出单位、有效数和缺失数。计数严格比较，数值采用相对容差 1e-8、绝对容差 1e-9。核验器还比较第 3 阶段记录和交付台账。该项核验不覆盖因果解释、分组检验或数据字典本身的准确性。
+
+在作品根目录运行 `python3 -B examples/check_stability.py`。也可以从任意目录传入脚本的完整路径。脚本从 TSV 开始走完整流水线，验证原始结果后分别改动均值、复算表计数及图像预览链接。各次扰动只在临时目录内进行。
+
+## 1. Repository Layout
 
 ```text
-sci-multistep-analysis-orchestrator/
-├── SKILL.md                                    # Agent Skill instructions & 4-step residual-work loop
-├── SUBMISSION.md                               # Contest narrative (好任务 / 好作品 / 好效果)
-├── README.md                                   # Architecture, CLI manual, exit codes & boundaries
+.
+├── SKILL.md                                   # 调用入口、操作顺序与验收条件
+├── README.md                                  # 依赖、参数、输出和本地测试
+├── SUBMISSION.md                              # 任务背景、方法、效果及局限
+├── GITHUB_URL.txt                             # 本题的公开目录链接
 ├── scripts/
-│   ├── pipeline_toolkit.py                     # Unified CLI (inspect, run, run-stage, verify, self-check)
-│   ├── dag_stages.py                           # Stateful 5-stage DAG engine, SQL replay & CheckpointStore
-│   ├── stats_engine.py                         # Stage 3 contrasts, Z-profiles, scaled-SVD OLS & grouped CV
-│   ├── plot_engine.py                          # Stage 4 cohort-matched PNG/PDF/SVG publication renderer
-│   ├── consistency_verifier.py                 # Cross-stage invariant, facet cohort & PNG/SVG/PDF auditor
-│   ├── contract_guard.py                       # Strict JSON Schema validator, parent projection & patch guard
-│   ├── self_benchmark.py                       # Reproducible 8-suite synthetic tempdir benchmark & P0/P1 gates
-│   └── package_audit.py                        # Pure-text UTF-8 / size / frontmatter / secret auditor
-├── references/
-│   ├── analysis_plan_schema.md                 # JSON configuration reference for custom pipeline rules
-│   └── statistical_methodology_guide.md        # Statistical routing, contrasts, OLS/CV & exact metric IDs
-└── examples/
-    └── synthetic_minimal_walkthrough.md        # Illustrative synthetic input, typed bindings & sample output
+│   ├── consistency_verifier.py                # 重读结果，复算误差并核对跨步骤证据
+│   ├── contract_guard.py                      # 输出字段、证据与最终状态检查
+│   ├── dag_stages.py                          # 多步骤处理及中间结果
+│   ├── package_audit.py                       # 本地包结构、文件类型与大小检查
+│   ├── pipeline_toolkit.py                    # 多步骤分析命令行入口
+│   ├── plot_engine.py                         # 图表和分析记录
+│   ├── self_benchmark.py                      # 本地合成案例回归测试
+│   └── stats_engine.py                        # 统计计算和分组验证
+├── examples/
+│   ├── check_v5.py                            # 近似配方分组与留出预测复算
+│   ├── replicate_demo.py                      # 可直接运行的分析示例
+│   └── synthetic_minimal_walkthrough.md
+└── references/
+    ├── analysis_plan_schema.md
+    └── statistical_methodology_guide.md
 ```
 
 ---
@@ -49,7 +72,7 @@ python3 scripts/pipeline_toolkit.py self-check
 
 ## 3. Quick Start & CLI Reference
 
-### 3.1 Fast `<15ms` Checkpoint & Pre-Run Case Inspection (`zero matplotlib import`)
+### 3.1 Initial Checkpoint & Pre-Run Case Inspection (`zero matplotlib import`)
 
 ```bash
 python3 scripts/pipeline_toolkit.py inspect \
@@ -58,7 +81,7 @@ python3 scripts/pipeline_toolkit.py inspect \
   --output /app/output
 ```
 
-Initializes an atomic stdlib checkpoint (`/app/output/result.json`) in `<15ms` and writes `/app/work/case_inspection.json` containing full `task.md`, `plan_proposal` (sources, SQL joins, variable roles), and `required_answer_inventory`.
+Initializes an atomic stdlib checkpoint (`/app/output/result.json`) and writes `/app/work/case_inspection.json` containing full `task.md`, `plan_proposal` (sources, SQL joins, variable roles), and `required_answer_inventory`.
 
 ### 3.2 Run Full 5-Stage Checkpointed Pipeline
 

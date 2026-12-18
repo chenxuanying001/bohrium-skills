@@ -502,119 +502,96 @@ def _resolve_merge_origin_coords(tbl: Any, row_idx: int, col_idx: int) -> tuple[
     return row_idx, col_idx, cell
 
 
-def _update_xlsx_blob_numeric_cell(xlsx_blob: bytes, sheet_name: str | None, a1_coord: str, new_val: float) -> tuple[bytes, float]:
-    """Update numeric cell `a1_coord` in embedded `.xlsx` bytes and verify the reread numeric value."""
-    try:
-        import openpyxl  # type: ignore
-
-        wb = openpyxl.load_workbook(io.BytesIO(xlsx_blob))
-        ws = wb[sheet_name] if (sheet_name and sheet_name in wb.sheetnames) else wb.active
-        ws[a1_coord].value = float(new_val) if (float(new_val) != int(new_val)) else int(new_val)
-        buf = io.BytesIO()
-        wb.save(buf)
-        updated_bytes = buf.getvalue()
-        wb_check = openpyxl.load_workbook(io.BytesIO(updated_bytes), data_only=True)
-        ws_check = wb_check[ws.title]
-        read_back = float(ws_check[a1_coord].value)
-        return updated_bytes, read_back
-    except ImportError:
-        # Pure zipfile + lxml fallback so chart workbook updates work even without openpyxl
-        parsed = parse_a1_coord(a1_coord)
-        if not parsed:
-            raise ValueError(f"Invalid A1 coordinate for embedded chart workbook: {a1_coord}")
-        row_num, col_idx = parsed
-        ns_ss = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-        with zipfile.ZipFile(io.BytesIO(xlsx_blob), "r") as zin:
-            entries = {n: zin.read(n) for n in zin.namelist()}
-
-        target_part = "xl/worksheets/sheet1.xml"
-        if "xl/workbook.xml" in entries and "xl/_rels/workbook.xml.rels" in entries and sheet_name:
-            wb_root = etree.fromstring(entries["xl/workbook.xml"])
-            rels_root = etree.fromstring(entries["xl/_rels/workbook.xml.rels"])
-            rid_map = {
-                r.get("Id"): r.get("Target", "")
-                for r in rels_root.iter()
-                if (r.tag.split("}")[-1] == "Relationship")
-            }
-            for s_el in wb_root.iter():
-                if s_el.tag.split("}")[-1] == "sheet" and s_el.get("name") == sheet_name:
-                    rid = s_el.get(f"{NS_R}id")
-                    if rid in rid_map:
-                        tgt = rid_map[rid].lstrip("/")
-                        target_part = tgt if tgt.startswith("xl/") else f"xl/{tgt}"
-                        break
-
-        if target_part not in entries:
-            ws_cands = sorted(n for n in entries if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
-            if not ws_cands:
-                raise RuntimeError("Embedded chart workbook contains no worksheet XML parts.")
-            target_part = ws_cands[0]
-
-        ws_root = etree.fromstring(entries[target_part])
-        sheet_data = ws_root.find(f"{{{ns_ss}}}sheetData")
-        if sheet_data is None:
-            raise RuntimeError("Worksheet XML missing <sheetData>.")
-
-        row_el = next((r for r in sheet_data.findall(f"{{{ns_ss}}}row") if int(r.get("r", "0")) == row_num), None)
-        if row_el is None:
-            row_el = etree.SubElement(sheet_data, f"{{{ns_ss}}}row", r=str(row_num))
-
-        cell_ref = a1_coord.upper().replace("$", "")
-        cell_el = next((c for c in row_el.findall(f"{{{ns_ss}}}c") if c.get("r", "").upper() == cell_ref), None)
-        if cell_el is None:
-            cell_el = etree.SubElement(row_el, f"{{{ns_ss}}}c", r=cell_ref)
-        if "t" in cell_el.attrib:
-            del cell_el.attrib["t"]
-        v_el = cell_el.find(f"{{{ns_ss}}}v")
-        if v_el is None:
-            v_el = etree.SubElement(cell_el, f"{{{ns_ss}}}v")
-        v_el.text = str(new_val)
-        entries[target_part] = etree.tostring(ws_root, xml_declaration=True, encoding="UTF-8", standalone=True)
-
-        out_buf = io.BytesIO()
-        with zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout:
-            for name, data in entries.items():
-                zout.writestr(name, data)
-        return out_buf.getvalue(), float(new_val)
+def _update_xlsx_blob_numeric_cell(xlsx_blob, sheet_name, a1_coord, new_val, old_val):
+    """Validate the source, update one worksheet value and keep unrelated OPC parts intact."""
+    import posixpath, math
+    parser=etree.XMLParser(resolve_entities=False,no_network=True)
+    def parse(blob):
+        return etree.fromstring(blob,parser)
+    with zipfile.ZipFile(io.BytesIO(xlsx_blob)) as zin:
+        parts={k:zin.read(k) for k in zin.namelist()}
+        if len(parts)!=len(zin.namelist()):
+            raise ValueError("Duplicate member in the embedded workbook.")
+    names=parse(parts["xl/workbook.xml"]).findall(".//{*}sheet")
+    sheets=[s for s in names if sheet_name==s.get("name") or (not sheet_name and len(names)==1)]
+    if len(sheets)!=1:
+        raise ValueError("Chart sheet missing or ambiguous. Recheck the series formula.")
+    rid=sheets[0].get(f"{NS_R}id")
+    links=[e for e in parse(parts["xl/_rels/workbook.xml.rels"]) if rid and e.get("Id")==rid
+           and e.get("TargetMode")!="External" and e.get("Type","").endswith("/worksheet")]
+    if len(links)!=1:
+        raise ValueError("Workbook sheet has no unique internal target.")
+    name=posixpath.normpath(posixpath.join("xl",links[0].get("Target"))).lstrip("/")
+    if name not in parts or not name.startswith("xl/worksheets/"):
+        raise ValueError("Chart references an unavailable worksheet.")
+    def locate(data):
+        sheet=parse(data)
+        cells=[c for c in sheet.findall(".//{*}sheetData/{*}row/{*}c") if c.get("r")==a1_coord]
+        if len(cells)!=1 or cells[0].get("t","n")!="n" or cells[0].find("{*}f") is not None:
+            raise ValueError(f"{sheet_name}!{a1_coord} must be a single numeric input, not a formula.")
+        val=cells[0].find("{*}v")
+        if val is None or not val.text:
+            raise ValueError(f"Missing value at {sheet_name}!{a1_coord}.")
+        return sheet,val
+    sheet,value=locate(parts[name])
+    if not math.isclose(float(value.text),old_val,abs_tol=1e-12,rel_tol=1e-12):
+        raise ValueError(f"Workbook and cached chart differ at {sheet_name}!{a1_coord}. Check source data first.")
+    value.text=str(new_val)
+    parts[name]=etree.tostring(sheet,encoding="utf-8",xml_declaration=True,standalone=True)
+    stream=io.BytesIO()
+    with zipfile.ZipFile(stream,"w",zipfile.ZIP_DEFLATED) as dst:
+        for part,buf in parts.items():
+            dst.writestr(part,buf)
+    with zipfile.ZipFile(io.BytesIO(stream.getvalue())) as check:
+        return stream.getvalue(),float(locate(check.read(name))[1].text)
 
 
-def _resolve_formula_point_a1(formula_str: str, point_idx: int, fallback_col_idx: int, fallback_row_start: int = 2) -> tuple[str | None, str]:
-    """Resolve `Sheet1!$B$2:$B$5` + `point_idx` -> `('Sheet1', 'B{2+point_idx}')`."""
-    f_clean = (formula_str or "").strip()
-    sheet_name: str | None = None
-    rng_part = f_clean
-    if "!" in f_clean:
-        sh_raw, rng_part = f_clean.rsplit("!", 1)
-        sheet_name = sh_raw.strip().strip("'")
-    cells = rng_part.replace("$", "").split(":")
-    start_parsed = parse_a1_coord(cells[0]) if cells and cells[0] else None
-    end_parsed = parse_a1_coord(cells[1]) if len(cells) > 1 else start_parsed
-    if start_parsed:
-        r0, c0 = start_parsed
-        r1, c1 = end_parsed or start_parsed
-        if r1 == r0 and c1 > c0:
-            # Horizontal series range
-            col_i = c0 + point_idx
-            row_num = r0
-        else:
-            col_i = c0
-            row_num = r0 + point_idx
-        from source_ingestor import col_idx_to_letters
-
-        return sheet_name, f"{col_idx_to_letters(col_i)}{row_num}"
-
+def _resolve_formula_point_a1(formula_str, point_idx, fallback_col_idx=None, fallback_row_start=2):
     from source_ingestor import col_idx_to_letters
+    name,sep,rng=(formula_str or "").strip().lstrip("=").rpartition("!")
+    name=name.strip()
+    if not sep or not name or "[" in name or "]" in name:
+        raise ValueError("A concrete embedded series range is required.")
+    if name.startswith("'") and name.endswith("'"):
+        name=name[1:-1].replace("''","'")
+    coords=rng.replace("$","").strip().upper().split(":")
+    if not 1<=len(coords)<=2 or any(not re.fullmatch(r"[A-Z]{1,3}[1-9]\d*",c) for c in coords):
+        raise ValueError("Only single-area chart series can be edited by point.")
+    r0,c0=parse_a1_coord(coords[0])
+    r1,c1=parse_a1_coord(coords[-1])
+    if (r1!=r0 and c1!=c0) or r1<r0 or c1<c0 or not 0<=point_idx<=max(r1-r0,c1-c0):
+        raise ValueError("Point is outside the specified row or column range.")
+    return name,f"{col_idx_to_letters(c0+(point_idx if c1>c0 else 0))}{r0+(point_idx if r1>r0 else 0)}"
 
-    return sheet_name, f"{col_idx_to_letters(fallback_col_idx)}{fallback_row_start + point_idx}"
+
+def _apply_native_chart_updates(slide, chart_ops, default_shape_id=None, step_no=1):
+    """Keep each batch atomic even if a later selector fails after an earlier edit."""
+    copies=[]
+    for _,_,shape in _iter_shapes_with_containers(slide.shapes):
+        if shape.has_chart:
+            part=shape.chart.part
+            book=part.chart_workbook.xlsx_part
+            copies.append(([(v,v.text) for v in part._element.iter(f"{NS_C}v")],book,book.blob if book is not None else None))
+    try:
+        return _edit_chart_points(slide,chart_ops,default_shape_id,step_no)
+    except Exception:
+        for vals,book,data in copies:
+            for v,text in vals:
+                v.text=text
+            if book is not None:
+                book._blob=data
+        raise
 
 
-def _apply_native_chart_updates(slide: Any, chart_ops: list[dict[str, Any]], default_shape_id: int | None = None, step_no: int = 1) -> list[dict[str, Any]]:
+def _edit_chart_points(slide: Any, chart_ops: list[dict[str, Any]], default_shape_id: int | None = None, step_no: int = 1) -> list[dict[str, Any]]:
     """Update native OOXML chart XML cache AND embedded `.xlsx` workbook, asserting agreement on reopen."""
     chart_shapes = [s for _, _, s in _iter_shapes_with_containers(slide.shapes) if getattr(s, "has_chart", False)]
     if not chart_shapes:
         raise ValueError(f"Step {step_no}: chart update requested on slide with zero native charts.")
 
     logs: list[dict[str, Any]] = []
+    import math
+    touched=set()
     for c_op in chart_ops:
         req_sid = c_op.get("target_shape_id") or c_op.get("chart_shape_id") or default_shape_id
         if req_sid is not None:
@@ -669,6 +646,14 @@ def _apply_native_chart_updates(slide: Any, chart_ops: list[dict[str, Any]], def
 
         ser_el = all_ser_els[ser_idx]
 
+        if c_op.get("series") is not None:
+            target=str(c_op["series"]).strip()
+            def named(el):
+                vals=el.xpath(".//*[local-name()='tx']//*[local-name()='v']/text()")
+                return bool(vals and str(vals[0]).strip()==target)
+            matches=[n for n,el in enumerate(all_ser_els) if named(el)]
+            if ser_idx not in matches or (len(matches)!=1 and c_op.get("series_index") is None):
+                raise ValueError(f"Step {step_no}: check series name and index. Candidates: {matches}.")
         # Resolve point index by `point_index` or `category` label
         pt_idx: int | None = None
         if c_op.get("point_index") is not None:
@@ -687,6 +672,17 @@ def _apply_native_chart_updates(slide: Any, chart_ops: list[dict[str, Any]], def
         else:
             raise ValueError(f"Step {step_no}: chart update requires 'category' or 'point_index'.")
 
+        if c_op.get("category") is not None:
+            target=str(c_op["category"]).strip()
+            cat_el=ser_el.find(f"{NS_C}cat")
+            labels=cat_el.xpath(".//*[local-name()='pt']") if cat_el is not None else []
+            hits=[int(el.get("idx","-1")) for el in labels if str(el.findtext(f"{NS_C}v","")).strip()==target]
+            if pt_idx not in hits or (len(hits)!=1 and c_op.get("point_index") is None):
+                raise ValueError(f"Step {step_no}: check category and point index. Candidates: {hits}.")
+        address=(c_shp.shape_id,ser_idx,pt_idx)
+        if address in touched:
+            raise ValueError(f"Step {step_no}: duplicate chart point {address}.")
+        touched.add(address)
         val_container = ser_el.find(f"{NS_C}val")
         if val_container is None:
             val_container = ser_el.find(f"{NS_C}yVal")
@@ -713,12 +709,14 @@ def _apply_native_chart_updates(slide: Any, chart_ops: list[dict[str, Any]], def
         old_val = float(v_el.text.strip())
         if c_op.get("expected_old_value") is not None:
             exp_old = float(c_op["expected_old_value"])
-            if abs(old_val - exp_old) > 1e-5:
+            if not math.isfinite(exp_old) or not math.isclose(old_val,exp_old,rel_tol=1e-12,abs_tol=1e-12):
                 raise ValueError(
                     f"Step {step_no}: chart value mismatch at series={ser_idx}, point={pt_idx}: expected old={exp_old}, actual={old_val}."
                 )
 
         new_val = float(c_op["new_value"])
+        if not math.isfinite(new_val) or not math.isfinite(old_val) or isinstance(c_op["new_value"],bool):
+            raise ValueError("A chart value must be a finite number.")
         v_el.text = str(int(new_val)) if (new_val.is_integer() and "." not in str(c_op["new_value"])) else str(new_val)
 
         # Synchronize embedded `.xlsx` workbook if present!
@@ -730,7 +728,7 @@ def _apply_native_chart_updates(slide: Any, chart_ops: list[dict[str, Any]], def
             f_el = val_container.find(f".//{NS_C}f")
             formula_txt = f_el.text.strip() if (f_el is not None and f_el.text) else ""
             sh_name, cell_a1 = _resolve_formula_point_a1(formula_txt, pt_idx, fallback_col_idx=ser_idx + 1, fallback_row_start=2)
-            updated_blob, read_back = _update_xlsx_blob_numeric_cell(xlsx_part.blob, sh_name, cell_a1, new_val)
+            updated_blob, read_back = _update_xlsx_blob_numeric_cell(xlsx_part.blob, sh_name, cell_a1, new_val, old_val)
             if abs(read_back - new_val) > 1e-6:
                 raise RuntimeError(f"Step {step_no}: embedded chart workbook verification failed ({read_back} != {new_val}).")
             xlsx_part._blob = updated_blob
@@ -749,6 +747,7 @@ def _apply_native_chart_updates(slide: Any, chart_ops: list[dict[str, Any]], def
             "old_value": old_val,
             "new_value": new_val,
             "workbook_synced": wb_verified,
+            "matched_series":c_op.get("series"), "matched_category":c_op.get("category"),
             "workbook_cell": wb_cell_a1,
         })
     return logs

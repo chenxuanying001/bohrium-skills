@@ -162,6 +162,7 @@
                 ]
               },
               "caption": { "type": "string" },
+              "display_caption": { "type": "string", "description": "Optional reviewed label text, without the source number and page." },
               "page": { "type": "integer", "minimum": 1 }
             }
           },

@@ -1733,39 +1733,64 @@ def _compose_speaker_notes(
     vis_obj = slide_spec.get("visual") if isinstance(slide_spec.get("visual"), dict) else None
     vis_label = str((vis_obj or {}).get("visual_id") or "").strip()
 
+    # Distinguish a diagram from a measurement. A locator is a way to re-read the
+    # source, never a reason to assert causality or superiority.
+    chinese = {
+        "cover":("先说明要解决的问题，再看论文用什么材料回答。","听完报告后，可以回到原文核对研究对象、比较条件和结论的适用范围。"),
+        "problem_motivation":("这项研究从什么限制出发？","先区分作者要解决的问题和文献里已有的结果。引用前人工作时保留原文的归属和比较对象。"),
+        "method_overview":("作者怎样把问题拆成可以检验的步骤？","用方法部分说明输入、处理和输出各是什么，再把其中能直接测量的量带到实验设置。"),
+        "experimental_setup":("要读懂后面的比较，先看哪些条件保持一致。","把研究对象、样本单位和对照条件交代清楚。若两项结果的统计口径不同，就分开说明。"),
+        "key_results":("这组证据具体支持什么判断？","先定位比较对象与计量单位，再读各自的结果和不确定性。图中没有注明的误差定义需要回到正文查证。"),
+        "ablation_analysis":("改变哪个条件后，观察到了什么差异？","把调整项和保留项分开说明。只讨论论文实际做过的比较，不把单次差异推广到所有情形。"),
+        "limitations_discussion":("在哪些条件下，这些结果还需要重新检验？","把作者已经观察到的限制与尚未测试的场景分开，说明外推需要补充哪些证据。"),
+        "conclusion_takeaways":("回到开头的研究问题，哪些判断有直接证据？","给出论文支持的最窄结论。听众若要应用这项结果，先检查自己的条件是否落在原文的研究范围内。"),
+    }
+    english = {
+        "cover":("What question does this paper try to answer?","Introduce the study population or input, the comparison and the evidence that will decide the question."),
+        "problem_motivation":("What limitation motivates the study?","Distinguish the authors' objective from earlier findings. Attribute every cited baseline to its original comparison."),
+        "method_overview":("How does the approach turn the question into a test?","Follow the inputs through the key operation to the output. Identify what the later experiment can measure."),
+        "experimental_setup":("Which conditions make the results comparable?","Name the observation unit, comparator and evaluation conditions. Keep incompatible scales separate."),
+        "key_results":("What does this comparison support?","Identify the comparator and units before reading the reported estimate. State the definition of any interval only when the source specifies it."),
+        "ablation_analysis":("What changed between these conditions?","Identify the intervention and the controls. Limit the conclusion to the reported comparisons."),
+        "limitations_discussion":("Where does the evidence stop?","Separate an observed failure from a setting the paper never tested. Describe the evidence needed to extend the claim."),
+        "conclusion_takeaways":("What can we conclude about the opening question?","Tie the answer to the strongest reported comparison and state the boundary that matters for reuse."),
+    }
+    prompts = chinese if lang_is_zh else english
+    question, guide = prompts.get(role,prompts["key_results"])
     if not hook:
-        if lang_is_zh:
-            hook = f"（计划用时约 {allocated_seconds} 秒）承接上一页脉络，本页聚焦 {role} 环节所要回答的关键科学问题。"
-        else:
-            hook = f"(Target ~{allocated_seconds}s) Transition into this {role} stage by framing the specific scientific question resolved here."
+        hook=(f"（约 {allocated_seconds} 秒）" if lang_is_zh else f"({allocated_seconds} s) ")+question
     if not walk:
-        if lang_is_zh:
-            vis_cue = f"重点导读图表 {vis_label} 的坐标单位、实验控制条件与对比走向，" if (has_visual and vis_label) else (
-                "请引导听众查看图表的度量单位、控制条件与趋势差异，" if has_visual else "请串联本页因果推理链条与成立前提，"
-            )
-            walk = f"{vis_cue}口头阐释现象背后的机理原因，避免逐字朗读页面短句。"
-        else:
-            vis_cue = f"Walk through {vis_label} by pointing out axis units, controlled conditions, and comparative trends, " if (has_visual and vis_label) else (
-                "Orient listeners to the visual's units, experimental conditions, and comparative trend, " if has_visual else "Explain the causal mechanism and boundary assumptions behind these points, "
-            )
-            walk = f"{vis_cue}giving oral context rather than reading slide text verbatim."
+        kind=(vis_obj or {}).get("evidence_kind")
+        if has_visual and vis_label:
+            if kind=="schematic_conceptual":
+                guide=(f"{vis_label} 是示意图。按图中的连接顺序说明各部分的作用，图形大小不能用来估算效应。"
+                       if lang_is_zh else f"Read {vis_label} as a schematic. Trace the connections without inferring effect sizes from shape areas.")
+            elif kind=="mixed_comparison":
+                guide=(f"先读 {vis_label} 中各行的比较对象和列单位。将引用的基线与本文实测值分开，再解释哪些条件允许直接比较。"
+                       if lang_is_zh else f"Read the row labels and column units of {vis_label}. Distinguish cited baselines from current measurements and compare only like conditions.")
+            else:
+                guide=vis_label+" · "+guide
+        walk=guide
     if not qa:
-        if lang_is_zh:
-            qa = f"证据定位：{loc_str}。" + (f" 适用边界与不确定性：{unc}" if unc else " 听众若追问补充设置可直接援引该页段落。")
-        else:
-            qa = f"Source locator: {loc_str}." + (f" Scope / uncertainty: {unc}" if unc else " Cite this locator if asked about secondary parameters.")
-
+        markers=[]
+        for evidence in ev_links:
+            sec=str(evidence.get("section") or "")
+            if sec in prompts or sec==role:
+                sec=""
+            suffix=str(evidence.get("figure_or_table_id") or "")
+            label=("第 "+str(evidence["page"])+" 页" if lang_is_zh else "p."+str(evidence["page"])) if evidence.get("page") else ""
+            if not label:
+                continue
+            label=" ".join(x for x in [label,sec,suffix] if x)
+            if label not in markers:
+                markers.append(label)
+        qa=" · ".join(markers[:4]) if markers else ("页码待核对，暂不据此下结论。" if lang_is_zh else "No verified page locator. Withhold the claim.")
+        if unc:
+            qa+="\n"+unc
     if lang_is_zh:
-        composed = f"【衔接过渡】{hook}\n【讲解导读】{walk}\n【追问备查】{qa}"
+        composed=f"【开场】{hook}\n【讲解】{walk}\n【原文核对】{qa}" if role=="cover" else f"【衔接】{hook}\n【讲解】{walk}\n【原文核对】{qa}"
     else:
-        composed = f"[Transition] {hook}\n[Walkthrough & Context] {walk}\n[Q&A Backup Evidence] {qa}"
-
-    # If overall lexical overlap is still >= 0.42 (e.g. walk had dense shared vocabulary), enrich oral framing rather than wiping!
-    if compute_text_jaccard(slide_text_for_overlap, composed) >= 0.42:
-        if lang_is_zh:
-            composed += "\n【口播提示】演讲时请先给出一句话结论，再结合实验控制变量解释为什么其它替代路径无法同时满足该约束，并自然铺垫至下一页议题。"
-        else:
-            composed += "\n[Delivery Cue] Lead with the one-sentence takeaway, contrast why alternative baselines fail under these controlled constraints, and bridge cleanly to the next slide."
+        composed=f"[Opening] {hook}\n[Context] {walk}\n[Source] {qa}" if role=="cover" else f"[Transition] {hook}\n[Context] {walk}\n[Source] {qa}"
 
     # Retain every authored point shifted off the visible page. Compare to the
     # *actual* final lines after layout fitting, including case-specific edits.
@@ -1786,6 +1811,34 @@ def _moved_to_notes(spec: dict[str, Any], shown: list[str], zh: bool) -> str:
     if not saved:
         return ""
     return ("【补充细节】" if zh else "[Supporting details] ") + "\n".join(saved)
+
+
+def _caption_text(visual, zh):
+    # Original caption and evidence links stay available for independent review.
+    reviewed=visual.get("display_caption")
+    if not isinstance(reviewed,str) or not reviewed.strip():
+        return str(visual["caption"])
+    label=str(visual["visual_id"])
+    if zh:
+        label=re.sub(r"^Fig(?:ure)?[.]?\s*(?=\d)","图 ",label,flags=re.I)
+        label=re.sub(r"^Table\s*(?=\d)","表 ",label,flags=re.I)
+    if visual.get("page"):
+        label+=f'（第 {visual["page"]} 页）' if zh else f' (p.{visual["page"]})'
+    return label+" "+reviewed.strip()
+
+
+def _populate_caption_frame(tf,*args,**kwargs):
+    from pptx.oxml.xmlchemy import OxmlElement
+    _populate_text_frame(tf,*args,**kwargs)
+    # Body placeholders may inherit a bullet and hanging indent from the master.
+    for p in tf.paragraphs:
+        props=p._p.get_or_add_pPr()
+        for child in list(props):
+            if child.tag.rsplit("}",1)[-1].startswith("bu"):
+                props.remove(child)
+        props.set("marL","0")
+        props.set("indent","0")
+        props.insert_element_before(OxmlElement("a:buNone"),"a:tabLst","a:defRPr","a:extLst")
 
 
 def _caption_for_fit(badge: str, source_caption: str, limit: int = 135) -> str:
@@ -1858,15 +1911,34 @@ def generate_baseline_deck_spec(
     def concise_points_from_secs(sec_list: list[dict[str, Any]], limit: int = 3) -> tuple[list[str], list[dict[str, Any]]]:
         pts: list[str] = []
         links: list[dict[str, Any]] = []
+        active_role=None
         for sc in sec_list:
-            for para in sc.get("paragraphs", []):
+            # Fallback sections are alternatives. Do not pad a short setup with a
+            # displaced equation or pad a conclusion with a second introduction.
+            if target_n>=5 and pts and sc.get("semantic_role")!=active_role:
+                break
+            paragraphs=sc.get("paragraphs", [])
+            for pi,para in enumerate(paragraphs):
                 for sent in _split_acad_sentences(para.get("text", "")):
                     s = sent.strip()
+                    follow=None
+                    if s.endswith((":","：")):
+                        nxt=paragraphs[pi+1] if pi+1<len(paragraphs) else {}
+                        tail=" ".join(str(nxt.get("text") or "").split())
+                        if not re.search(r"[=≈≤≥∝]",tail) or not 3<=len(tail)<=220:
+                            continue
+                        follow=(nxt,tail)
+                    if len(re.findall(r"[A-Za-z\u3400-\u9fff]",s))<6 and re.search(r"\d",s) and "=" not in s:
+                        continue
                     if len(s) < (9 if re.search(r"[\u3400-\u9fff]", s) else 18) or s in consumed_sentences:
                         continue
                     short = _shorten_sentence(s)
                     if short and short not in pts:
                         consumed_sentences.add(s)
+                        active_role=sc.get("semantic_role")
+                        if follow:
+                            short+=" "+follow[1]
+                            consumed_sentences.add(follow[1])
                         pts.append(short)
                         links.append({
                             "source_file": sc.get("source_path", src_doc),
@@ -1877,6 +1949,11 @@ def generate_baseline_deck_spec(
                             "doc_id": sc.get("doc_id"),
                             "verbatim_quote_or_numbers": s,
                         })
+                        if follow:
+                            continuation,raw_equation=follow
+                            links.append({**links[-1],"bbox":continuation.get("bbox"),
+                                "page":int(continuation.get("page") or links[-1]["page"]),
+                                "verbatim_quote_or_numbers":raw_equation})
                     if len(pts) >= limit:
                         return pts, links
         fallback_txt = "详见原论文对应章节记录（未检出更多独立正文段落）" if lang_is_zh else "Refer to source paper section (no additional distinct prose)"
@@ -1902,9 +1979,9 @@ def generate_baseline_deck_spec(
         "layout_preference": "title_cover",
         "assertion_title": title,
         "subtitle": (
-            f"面向受众：{audience} | 汇报时长：{duration:g} 分钟 | 共 {target_n} 页（证据可追溯版）"
+            f"{audience}   ·   {duration:g} 分钟"
             if lang_is_zh else
-            f"Audience: {audience} | Duration: {duration:g} min | {target_n} Slides (Evidence-Mapped)"
+            f"{audience}   ·   {duration:g} min"
         ),
         "bullets": [],
         "visual": None,
@@ -1951,11 +2028,24 @@ def generate_baseline_deck_spec(
                     break
         if not v_pts:
             v_pts, v_links = concise_points_from_secs(find_secs("results_evidence"), 3)
-        hl = (
-            f"关键实验证据 {v_idx}：{vid_disp} 定量指标与条件对比（p.{vis.get('page', '?')}）"
-            if lang_is_zh else
-            f"Primary Empirical Result {v_idx}: Quantitative Findings in {vid_disp} (p.{vis.get('page', '?')})"
-        )
+        # Extract only named axes from the source. The title neither invents
+        # a performance delta nor assumes which condition wins.
+        source=" ".join(v_mentions[:2]+[str(vis.get("caption_body",""))])
+        dims=[(zh,en) for pattern,zh,en in [
+            (r"\baccuracy\b|准确率","准确率","accuracy"),(r"\blatency\b|延迟","延迟","latency"),
+            (r"\brecall\b|召回率","召回率","recall"),(r"\bprecision\b|精确率","精确率","precision"),
+            (r"\bthroughput\b|吞吐量","吞吐量","throughput"),(r"\bmemory\b|内存|显存","内存占用","memory"),
+            (r"\brmse\b","RMSE","RMSE"),(r"\bMAE\b","MAE","MAE"),(r"\bAUC\b","AUC","AUC")]
+            if re.search(pattern,source,re.I)]
+        terms=("与" if lang_is_zh else " and ").join(d[0 if lang_is_zh else 1] for d in dims[:2])
+        if re.search(r"\b(?:removing|ablation|without)\b|消融|移除",source,re.I):
+            topic=("移除组件后，"+(dims[0][0] if dims else "结果")+"如何变化？" if lang_is_zh
+                   else "What changes in the ablation?")
+        elif terms:
+            topic=(terms+"如何比较？" if lang_is_zh else "How do "+terms+" compare?" if len(dims)>1 else "Comparing "+terms)
+        else:
+            topic=("哪些比较有实验支持？" if lang_is_zh else "Which comparisons are supported?")
+        hl=f"{vid_disp}   {topic}"
         return ("key_results", hl, v_pts, v_links, vis)
 
     m_vis = schem_figs[0] if schem_figs else None
@@ -1983,20 +2073,20 @@ def generate_baseline_deck_spec(
         prob_pts, prob_links = concise_points_from_secs(find_secs("problem_motivation", "abstract"), 3)
         selected_bp.append((
             "problem_motivation",
-            ("研究问题与核心痛点：现有方案在关键约束下存在瓶颈" if lang_is_zh else "Problem & Motivation: Key Bottlenecks in Existing Approaches"),
+            ("研究从哪个问题出发？" if lang_is_zh else "What problem motivates this study?"),
             prob_pts, prob_links, None,
         ))
         meth_pts, meth_links = concise_points_from_secs(find_secs("method_mechanism"), 3)
         selected_bp.append((
             "method_overview",
-            (f"核心方法架构：结构化机制设计{m_vis_suffix}" if lang_is_zh else f"Proposed Method & Architecture{m_vis_suffix}"),
+            (f"方法如何运作？{m_vis_suffix}" if lang_is_zh else f"Proposed Method & Architecture{m_vis_suffix}"),
             meth_pts, meth_links, m_vis,
         ))
         if target_n >= 7:
             setup_pts, setup_links = concise_points_from_secs(find_secs("experimental_setup", "method_mechanism"), 3)
             selected_bp.append((
                 "experimental_setup",
-                ("实验设置与评估基准：数据集、指标与控制条件" if lang_is_zh else "Experimental Setup: Benchmarks, Metrics & Controlled Conditions"),
+                ("哪些条件决定了结果能否比较？" if lang_is_zh else "Experimental Setup: Benchmarks, Metrics & Controlled Conditions"),
                 setup_pts, setup_links, schem_figs[1] if len(schem_figs) > 1 else None,
             ))
         # Reserve closing slot(s) first, then fill empirical & ablation slots!
@@ -2005,13 +2095,13 @@ def generate_baseline_deck_spec(
             lim_pts, lim_links = concise_points_from_secs(find_secs("limitations_discussion", "discussion"), 3)
             closing_slots.append((
                 "limitations_discussion",
-                ("局限性与适用边界：实验假设与未覆盖条件" if lang_is_zh else "Limitations, Assumptions & Scope Boundaries"),
+                ("结论的适用范围到哪里为止？" if lang_is_zh else "Limitations, Assumptions & Scope Boundaries"),
                 lim_pts, lim_links, None,
             ))
         conc_pts, conc_links = concise_points_from_secs(find_secs("conclusion", "abstract"), 3)
         closing_slots.append((
             "conclusion_takeaways",
-            ("核心结论与学术贡献总结：问题—方法—证据闭环" if lang_is_zh else "Conclusions & Key Scientific Takeaways"),
+            ("这些证据回答了什么问题？" if lang_is_zh else "Conclusions & Key Scientific Takeaways"),
             conc_pts, conc_links, None,
         ))
 
@@ -2082,15 +2172,10 @@ def generate_baseline_deck_spec(
                 "verbatim_quote_or_numbers": vis_obj.get("caption", ""),
             })
         if not ev_list:
-            ev_list.append({
-                "source_file": src_doc,
-                "section": role,
-                "page": 1,
-                "bbox": None,
-                "figure_or_table_id": None,
-                "verbatim_quote_or_numbers": pts[0][:120] if pts else title[:120],
-            })
-
+            # A missing paragraph has no page number. The existing review gate
+            # will ask for a real locator before a final deck can be accepted.
+            h_title = "待核实的原文依据" if lang_is_zh else "Source evidence to verify"
+            pts = ["尚未找到可核实的原文段落。"] if lang_is_zh else ["No passage verified yet."]
         matched_src = _pop_best_starting_slide(role, h_title)
         src_no_b = matched_src["slide_number"] if matched_src else None
         op_b = (
@@ -2723,7 +2808,7 @@ def _apply_targeted_in_place_edits(
                 parent_el.remove(old_vis_shp._element)
 
         badge = _format_evidence_badge(resolved_vis["evidence_kind"], lang_is_zh)
-        clean_caption = re.sub(r"\s+", " ", str(resolved_vis["caption"])).strip()
+        clean_caption = re.sub(r"\s+", " ", _caption_text(resolved_vis,lang_is_zh)).strip()
         cap_line = _caption_for_fit(badge, clean_caption)
         cap_pt, req_cap_h, _ = choose_fitted_font_pt(
             [(cap_line, 0)], vw, max(int(Pt(48)), int(vh * 0.38)),
@@ -2737,7 +2822,7 @@ def _apply_targeted_in_place_edits(
         else:
             _place_native_editable_table(slide, resolved_vis["rows"], vx, vy, vw, img_h, accent_rgb, ea_font, latin_font)
         cap_box = slide.shapes.add_textbox(vx, vy + img_h + int(Pt(3)), vw, cap_h)
-        _populate_text_frame(
+        _populate_caption_frame(
             cap_box.text_frame, [(cap_line, 0)], font_pt=cap_pt,
             ea_font=ea_font, latin_font=latin_font, color_rgb=muted_rgb, space_after_pt=1.0, line_spacing=1.18, min_pt_floor=10.0,
         )
@@ -2917,36 +3002,62 @@ def _resolve_visual_for_slide(
 
     vid = str(vis_raw.get("visual_id") or vis_raw.get("figure_id") or vis_raw.get("table_id") or "").strip()
     doc_hint = str(vis_raw.get("doc_id") or vis_raw.get("source_file") or "").strip()
-    if not doc_hint:
-        for ev in (s_spec.get("evidence_links") or []):
-            if isinstance(ev, dict) and (ev.get("doc_id") or ev.get("source_file")):
-                doc_hint = str(ev.get("doc_id") or ev.get("source_file")).strip()
-                break
-
-    ref_v: dict[str, Any] = {}
-    if vid:
-        if "::" in vid and vid.lower() in by_short_id:
-            ref_v = by_short_id[vid.lower()][0]
-        elif doc_hint:
-            dh_low = doc_hint.lower()
-            ref_v = (
-                by_doc_and_id.get((dh_low, vid.lower()))
-                or by_doc_and_id.get((Path(doc_hint).name.lower(), vid.lower()))
-                or {}
-            )
-        if not ref_v and vid.lower() in by_short_id:
-            cands = by_short_id[vid.lower()]
-            ref_v = cands[0]
-            if len(cands) > 1:
-                uncertainty.append({
-                    "issue_type": "ambiguous_visual_id_resolved_to_primary",
-                    "slide_number": slide_idx,
-                    "visual_id": vid,
-                    "chosen_doc_id": ref_v.get("doc_id"),
-                })
-
-    img_p = str(vis_raw.get("image_path") or ref_v.get("crop_path") or "").strip()
-    t_rows = vis_raw.get("table_rows") or vis_raw.get("rows") or ref_v.get("structured_rows")
+    candidates=list(by_short_id.get(vid.lower(),[])) if vid else []
+    def binding_warning(kind,why):
+        uncertainty.append({"issue_type":kind,"slide_number":slide_idx,"visual_id":vid,
+                            "document":doc_hint,"detail":why})
+    def matches(v,hint):
+        h=str(hint).strip().casefold()
+        source=str(v.get("source_path") or "")
+        return bool(h) and h in (str(v.get("doc_id") or "").casefold(),source.casefold(),Path(source).name.casefold())
+    ref_v={}
+    if candidates:
+        if not doc_hint and "::" not in vid and len(candidates)>1:
+            # A comparison page can cite several papers. Only a link to this
+            # particular figure or table can resolve its duplicate short id.
+            hints={str(link.get("doc_id") or link.get("source_file") or "").strip()
+                   for link in s_spec.get("evidence_links",[]) if isinstance(link,dict)
+                   and str(link.get("figure_or_table_id") or "").strip().lower().split("::")[-1]==vid.lower()}
+            hints.discard("")
+            if len(hints)==1:
+                doc_hint=next(iter(hints))
+        available=[v for v in candidates if not doc_hint or matches(v,doc_hint)]
+        if len(available)!=1:
+            binding_warning("unresolved_visual_source","No unique match. Specify doc_id and figure/table id from the evidence index.")
+            return None
+        ref_v=available[0]
+    elif vid and ("::" in vid or (doc_hint and by_short_id and not vis_raw.get("image_path") and not vis_raw.get("table_rows"))):
+        binding_warning("unresolved_visual_source","This scoped figure or table is absent from the source inventory.")
+        return None
+    img_p=str(vis_raw.get("image_path") or ref_v.get("crop_path") or "").strip()
+    t_rows=vis_raw.get("table_rows") or vis_raw.get("rows") or ref_v.get("structured_rows")
+    authoritative=ref_v.get("structured_rows")
+    # Any exact, non-duplicated subset of source rows with its original
+    # header is a valid excerpt. Never silently permute values across models.
+    if authoritative and t_rows:
+        from collections import Counter
+        def row_tuple(row):
+            return tuple(" ".join(str(cell).split()) for cell in row)
+        if (row_tuple(t_rows[0])!=row_tuple(authoritative[0]) or
+            bool(Counter(map(row_tuple,t_rows[1:]))-Counter(map(row_tuple,authoritative[1:])))):
+            t_rows=authoritative
+            binding_warning("source_table_restored","The requested table differs from the indexed source. Check the original PDF and match rows by headers.")
+    source_crop=str(ref_v.get("crop_path") or "").strip()
+    if source_crop and Path(source_crop).is_file() and img_p!=source_crop:
+        if not Path(img_p).is_file() or Path(img_p).read_bytes()!=Path(source_crop).read_bytes():
+            binding_warning("source_crop_restored","The requested image differed from the indexed source crop. Verify its caption.")
+            img_p=source_crop
+    if ref_v.get("page") and vis_raw.get("page") and str(ref_v["page"])!=str(vis_raw["page"]):
+        binding_warning("source_page_restored","The plan page differed from the source index. Check the printed page numbering.")
+    if ref_v and not authoritative and t_rows:
+        binding_warning("unverified_visual_table","A table cannot replace a bound image without indexed source values.")
+        t_rows=None
+    if ref_v and ref_v.get("structured_rows") and not source_crop:
+        img_p=""
+    if ref_v and (uncertainty and uncertainty[-1].get("slide_number")==slide_idx and
+                  uncertainty[-1].get("issue_type","").startswith("source_")):
+        change_records.append({"stage":"visual_source_reconciliation","slide_number":slide_idx,
+                               "detail":"Restored indexed source content for "+str(ref_v.get("scoped_id") or vid)})
     ref_ek = ref_v.get("evidence_kind")
     req_ek = vis_raw.get("evidence_kind")
 
@@ -2979,9 +3090,10 @@ def _resolve_visual_for_slide(
             "source_path": ref_v.get("source_path"),
             "rows": t_rows,
             "evidence_kind": ev_kind,
+            "display_caption": vis_raw.get("display_caption"),
             "caption": str(vis_raw.get("caption") or ref_v.get("caption") or disp_vid),
-            "page": vis_raw.get("page") or ref_v.get("page"),
-            "bbox": vis_raw.get("bbox") or ref_v.get("crop_bbox"),
+            "page": ref_v.get("page") or vis_raw.get("page"),
+            "bbox": ref_v.get("crop_bbox") or vis_raw.get("bbox"),
         }
     if img_p and Path(img_p).is_file():
         return {
@@ -2992,9 +3104,10 @@ def _resolve_visual_for_slide(
             "source_path": ref_v.get("source_path") or img_p,
             "image_path": Path(img_p),
             "evidence_kind": ev_kind,
+            "display_caption": vis_raw.get("display_caption"),
             "caption": str(vis_raw.get("caption") or ref_v.get("caption") or disp_vid),
-            "page": vis_raw.get("page") or ref_v.get("page"),
-            "bbox": vis_raw.get("bbox") or ref_v.get("crop_bbox"),
+            "page": ref_v.get("page") or vis_raw.get("page"),
+            "bbox": ref_v.get("crop_bbox") or vis_raw.get("bbox"),
         }
     if vid or img_p:
         uncertainty.append({
@@ -3158,6 +3271,9 @@ def build_editable_deck(
         src_no = s_spec.get("source_slide_number")
         # On pure `keep`, never resolve/attach a new external visual (kept slides are read-only!)
         r_vis = None if req_op == "keep" else _resolve_visual_for_slide(s_spec, by_doc_and_id, by_short_id, idx, change_records, uncertainty)
+        if strict_authored_spec and r_vis is None and any(
+                e.get("slide_number")==idx and e.get("issue_type")=="unresolved_visual_source" for e in uncertainty):
+            raise ValueError(f"Slide {idx}: disambiguate the visual using a matching doc_id and its indexed visual_id.")
         resolved_visuals_per_slide.append(r_vis)
 
         if _is_strict_int(src_no) and int(src_no) in retained_orig_slides and req_op in ("keep", "edit_in_place"):
@@ -3549,7 +3665,7 @@ def build_editable_deck(
                     )
             else:
                 badge = _format_evidence_badge(resolved_vis["evidence_kind"], lang_is_zh)
-                raw_cap = re.sub(r"\s+", " ", str(resolved_vis["caption"])).strip()
+                raw_cap = re.sub(r"\s+", " ", _caption_text(resolved_vis,lang_is_zh)).strip()
                 cap_line = _caption_for_fit(badge, raw_cap)
                 # Figure-dominant width ratio (56% visual) for `key_results` empirical figures!
                 fig_dom = (role == "key_results" and resolved_vis["mode"] == "image")
@@ -3621,7 +3737,7 @@ def build_editable_deck(
                             table_placeholder=t_ph_use,
                         )
                     cap_box = slide.shapes.add_textbox(vx, vy + img_h + int(Pt(3)), vw, cap_h)
-                    _populate_text_frame(
+                    _populate_caption_frame(
                         cap_box.text_frame, [(cap_line, 0)], font_pt=cap_pt, ea_font=ea_font,
                         latin_font=latin_font, color_rgb=muted_rgb, space_after_pt=1.0, line_spacing=1.18, min_pt_floor=10.0,
                     )
@@ -3651,7 +3767,7 @@ def build_editable_deck(
                     r_ph.top = vy + img_h + int(Pt(3))
                     r_ph.width = vw
                     r_ph.height = cap_h
-                    _populate_text_frame(
+                    _populate_caption_frame(
                         r_ph.text_frame, [(cap_line, 0)], font_pt=cap_pt, ea_font=ea_font,
                         latin_font=latin_font, color_rgb=(muted_rgb if used_fallback_master else None),
                         space_after_pt=1.0, line_spacing=1.18, min_pt_floor=10.0,
@@ -3682,7 +3798,7 @@ def build_editable_deck(
                             slide, resolved_vis["rows"], vx, vy, right_w, img_h, accent_rgb, ea_font, latin_font,
                         )
                     cap_box = slide.shapes.add_textbox(vx, vy + img_h + int(Pt(3)), right_w, cap_h)
-                    _populate_text_frame(
+                    _populate_caption_frame(
                         cap_box.text_frame, [(cap_line, 0)], font_pt=cap_pt, ea_font=ea_font,
                         latin_font=latin_font, color_rgb=muted_rgb, space_after_pt=1.0, line_spacing=1.18, min_pt_floor=10.0,
                     )
@@ -3709,7 +3825,7 @@ def build_editable_deck(
                             slide, resolved_vis["rows"], vx, body_top, right_w, img_h, accent_rgb, ea_font, latin_font,
                         )
                     cap_box = slide.shapes.add_textbox(vx, body_top + img_h + int(Pt(3)), right_w, cap_h)
-                    _populate_text_frame(
+                    _populate_caption_frame(
                         cap_box.text_frame, [(cap_line, 0)], font_pt=cap_pt, ea_font=ea_font,
                         latin_font=latin_font, color_rgb=muted_rgb, space_after_pt=1.0, line_spacing=1.18, min_pt_floor=10.0,
                     )

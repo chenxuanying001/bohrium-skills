@@ -2555,7 +2555,7 @@ def _infer_column_roles(
             nunq = int(df[c].nunique(dropna=True))
             is_str_or_cat = not pd.api.types.is_numeric_dtype(df[c])
             cl = c.lower()
-            if any(ak in cl for ak in ("age", "day", "hour", "time", "temp")):
+            if re.search(r"(?:^|[^a-z])(?:age|days?|hours?|time|temp|temperature)(?:$|[^a-z])",cl):
                 continue
             name_cue = any(
                 kw in cl
@@ -2632,7 +2632,7 @@ def _infer_column_roles(
                 continue
             cl = c.lower()
             nunq = int(df[c].nunique(dropna=True))
-            if any(ak in cl for ak in ("age", "curing", "days", "day")) and 3 <= nunq <= 30:
+            if re.search(r"(?:^|[^a-z])(?:age|day|days|curing)(?:$|[^a-z])|^agedays?$",cl) and 3 <= nunq <= 30:
                 strata_col = c
                 break
 
@@ -3398,6 +3398,9 @@ def run_stage5_report_verify(
     primary_sql = str(s1_sql.get("primary_analytical_sql", "")).strip()
     cleaned_n = int(s2_meta["cleaned_row_count"])
     descriptives = s3_meta.get("descriptives", {})
+    from csv_replay import render_table
+    replay_path = output_dir / "descriptive_replay.csv"
+    replay_path.write_bytes(render_table(out_clean_csv, descriptives)[0].encode("utf-8"))
 
     # Build structured Claim Manifest binding headline claims to exact metric IDs & pipeline_ledger JSON Pointers!
     claims_list: list[dict[str, Any]] = [
@@ -3499,11 +3502,12 @@ def run_stage5_report_verify(
         exec_summary_md,
         "",
         "- **Exported Reproducible Deliverables (Relative Paths)**:",
-        "  - Raw Aligned Snapshot: `[aligned_raw_snapshot.csv](aligned_raw_snapshot.csv)` | SQL Replay Log: `[sql_execution_log.json](sql_execution_log.json)`",
-        "  - Cleaned Analytical Table: `[cleaned_dataset.csv](cleaned_dataset.csv)` | Row Audit: `[flagged_or_dropped_rows.csv](flagged_or_dropped_rows.csv)`",
-        "  - Reconciliation & Discrepancies: `[source_reconciliation.json](source_reconciliation.json)` / `[reconciliation_discrepancies.json](reconciliation_discrepancies.json)`",
-        "  - Full Duplicate Clusters: `[duplicate_clusters_full.json](duplicate_clusters_full.json)` | Canonical Metrics: `[canonical_metrics.json](canonical_metrics.json)`",
-        "  - Claim Manifest: `[claim_manifest.json](claim_manifest.json)` | Full Ledger: `[pipeline_ledger.json](pipeline_ledger.json)`",
+        "  - Raw Aligned Snapshot: [aligned_raw_snapshot.csv](aligned_raw_snapshot.csv) | SQL Replay Log: [sql_execution_log.json](sql_execution_log.json)",
+        "  - Cleaned Analytical Table: [cleaned_dataset.csv](cleaned_dataset.csv) | Row Audit: [flagged_or_dropped_rows.csv](flagged_or_dropped_rows.csv)",
+        "  - [Per-feature estimates recalculated from the cleaned CSV](descriptive_replay.csv). Each feature uses its own finite observations. Do not substitute the total cleaned row count for a test or figure denominator.",
+        "  - Reconciliation & Discrepancies: [source_reconciliation.json](source_reconciliation.json) / [reconciliation_discrepancies.json](reconciliation_discrepancies.json)",
+        "  - Full Duplicate Clusters: [duplicate_clusters_full.json](duplicate_clusters_full.json) | Canonical Metrics: [canonical_metrics.json](canonical_metrics.json)",
+        "  - Claim Manifest: [claim_manifest.json](claim_manifest.json) | Full Ledger: [pipeline_ledger.json](pipeline_ledger.json)",
     ]
     if spec.get("task_md"):
         task_first_line = next((ln.strip() for ln in str(spec["task_md"]).splitlines() if ln.strip()), "")
@@ -3765,6 +3769,8 @@ def run_stage5_report_verify(
                     f"### 4.3b Composition-Grouped {mc_doc['cv_folds']}-Fold Cross-Validation Model Comparison",
                     "",
                     f"- **Grouping & Selection Rule**: `{mc_doc['cv_grouping']}`; rule=`{mc_doc['selection_rule']}`, selected=`{mc_doc['selected_best_cv_model']}`.",
+                    f"- **Selection limits**: {mc_doc.get('selection_note','See fold diagnostics.')}",
+                    "- **Recheck**: In `pipeline_ledger.json` use `stage3_statistics.ols_regression.model_comparison`. Join `held_out_index.source_index` to `cleaned_dataset.csv` on `_orig_row_index`. Each prediction uses the corresponding held-out fold. Aggregate squared errors across observations before taking the square root.",
                     f"- **Scope Boundary**: `{mc_doc['interpretation_scope_note']}`",
                 ]
             )
@@ -3784,6 +3790,9 @@ def run_stage5_report_verify(
             )
             for m_it in mc_doc["models"]:
                 mtok = safe_metric_token(m_it["model_id"])
+                if m_it["held_out_cv_rmse"] is None:
+                    lines.append(f"| `{m_it['model_id']}` | `{m_it['n']}` | `{m_it['rank']}` | see ledger | unavailable | {m_it['cv_status']} |")
+                    continue
                 ar2_cell = m(f"cv.{mtok}.in_sample_adj_r2") if f"cv.{mtok}.in_sample_adj_r2" in metrics else "NA"
                 lines.append(
                     f"| `{m_it['model_id']}` ({m_it['description']}) | `{m_it['n']}` | `{m_it['rank']}` | "
@@ -3904,7 +3913,10 @@ def run_stage5_report_verify(
             lines.extend(
                 [
                     f"### `{fg['figure_id']}`",
-                    f"- **Relative Deliverable Paths**: `[{png_rel}]({png_rel})` (300 DPI PNG), `[{pdf_rel}]({pdf_rel})` (Vector PDF), `[{svg_rel}]({svg_rel})` (Vector SVG)",
+                    "",
+                    f"![{fg['figure_id']}]({png_rel})",
+                    "",
+                    f"- **Relative Deliverable Paths**: [{png_rel}]({png_rel}) (300 DPI PNG), [{pdf_rel}]({pdf_rel}) (Vector PDF), [{svg_rel}]({svg_rel}) (Vector SVG)",
                     f"- **Primary Cohort & Facets Verified**: `{fg.get('cohort_id')} -> {fg['cohort_metric_id']} = {fg['plotted_n']}` (`{len(fg.get('facets', []))}` facet descriptor(s) verified)",
                     f"- **Error & Dispersion Representation**: {fg['error_bar_type']}",
                     f"- **Caption**: {fg['caption']}",
@@ -4175,6 +4187,7 @@ def run_stage5_report_verify(
     return {
         "artifacts": [
             report_path,
+            replay_path,
             out_raw_csv,
             out_sql_json,
             out_eff_plan_json,

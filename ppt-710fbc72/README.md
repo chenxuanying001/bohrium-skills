@@ -1,4 +1,16 @@
-# `academic-ppt-template-adapter` — 学术 PPT 模板与格式适配 Skill (v3)
+# 学术 PPT 模板与格式适配
+
+先看 `SKILL.md` 的最短流程。已有输入时按题目选择参数。独立验收可在作品根目录执行 `python3 -B examples/check_v5.py`，该测试使用合成材料，不依赖网络。
+
+幻灯片迁移时，图形上的文字可能全部存在，但原来可以拖动的流程节点和连线已经变成项目符号。只检查文字数量无法发现这个问题。模板适配还要求保留真实版式、原生数据表和图表。
+
+直接读取目标母版和版式，保留原稿的编辑对象。针对正文区多个带文字的独立形状，识别节点和内部连接线，保持原来的次序与子坐标，把可编辑对象作为一组迁移。统一重映射形状编号及其连接引用，横向流程优先占用整行。随后重新打开成品，核对成员、端点与来源页。图号、误差和条件不因压缩而省略。
+
+识别范围限于常见正文节点和内部连线。跨组连接、旋转、复杂自由形状和特殊嵌入对象仍需对照源稿检查。模板文件决定主题，程序无法补造真实母版。无原生渲染时返回部分结果。
+
+另见 `examples/compact_edits_example.json` 和 `references/layout_typography_spec.md`。
+
+下文列出主要模块、依赖和命令参数。示例中的文件名与字段仅用于说明，实际取值由输入决定。
 
 围绕“学术 PPT 模板与格式适配”科研汇报场景构建的可复用 Agent Skill 与确定性 OpenXML 排版核验工具链。支持将**既有幻灯片初稿（`.pptx`，含原生 XY/组合图表与内嵌 `.xlsx`、嵌套组合框图与连接线、SmartArt、合并单元格表格、裁切/旋转/`svgBlip` 矢量图及上下标/超链接富文本）**无损迁移至目标多母版/深浅色机构 `.pptx` 模板，或将**科研论文（双栏 `.pdf` / `.md` / `.tex` / `.txt` + 图表）**转化为母版继承合规的 `.pptx` 汇报，同步交付导出 `.pdf`、逐页 `.png` 预览、`contact_sheet.png` 总览图、页级证据映射及 7 门禁整册一致性核验报告。
 
@@ -7,26 +19,29 @@
 ## 1. 目录结构
 
 ```text
-academic-ppt-template-adapter/
-├── SKILL.md                                  # Agent 加载主规约（4 步紧凑编审工作流、硬约束与异常处理）
-├── SUBMISSION.md                             # 作品说明（好任务 / 好作品 / 好效果，含实测 v3 四场景基准）
-├── README.md                                 # 安装依赖、CLI 参数、模板规范与独立复用指南
+.
+├── SKILL.md                                   # 调用入口、操作顺序与验收条件
+├── README.md                                  # 依赖、参数、输出和本地测试
+├── SUBMISSION.md                              # 任务背景、方法、效果及局限
+├── GITHUB_URL.txt                             # 本题的公开目录链接
 ├── scripts/
-│   ├── ppt_toolkit.py                        # 统一 CLI 入口（inspect / build / audit / finalize / run）与原子暂存晋升
-│   ├── contract_guard.py                     # 早期契约检查点、完整 Draft-7 JSON Schema 校验器与状态上限保护
-│   ├── template_inspector.py                 # 多母版 layout_partname/2D 障碍版心剖析、初稿对象盘点与双栏 PDF 图表提取
-│   ├── slide_planner.py                      # 紧凑 edits.json 编译器、初稿×论文数值矛盾检测、零重零漏拆并页与加权计时
-│   ├── template_adapter.py                   # 传递式 OPC 部件图无损移植、富文本/副标题保留、多母版继承与字号正拟合
-│   ├── conformance_auditor.py                # office-renderer 真实 PDF 文本/裁切核验、contact_sheet 总览图与 7 门禁审计
-│   ├── self_benchmark.py                     # 零二进制残留的 v3 4 场景 + 5 项对抗单元测试自动基准套件
-│   └── package_audit.py                      # 提交包纯文本 UTF-8、大小、文件数与零密钥合规检查器
-├── references/
-│   ├── layout_typography_spec.md             # 2D 障碍安全版心、字号阶梯、中英字体配对、OPC 克隆与 WCAG 对比度规范
-│   └── evidence_and_audit_rubric.md          # 页级证据索引标准、讲稿非冗余准则与 v3 7 门禁判定细则
-└── examples/
-    ├── compact_edits_example.json            # 【示意输入】v3 推荐紧凑 edits.json 双模式（初稿微调 + 论文证据 ID）示例
-    ├── minimal_slide_plan.json               # 【示意输入】编译后完整 slide_plan.json 结构示意
-    └── example_walkthrough.md                # 【示意流程】完整 CLI 调用步骤与结构化输出说明
+│   ├── conformance_auditor.py                 # 重开后核对母版、内容与版面
+│   ├── contract_guard.py                      # 输出字段、证据与最终状态检查
+│   ├── package_audit.py                       # 本地包结构、文件类型与大小检查
+│   ├── page_review.py                         # 页面预览和复核记录
+│   ├── ppt_toolkit.py                         # 幻灯片命令行入口
+│   ├── self_benchmark.py                      # 本地合成案例回归测试
+│   ├── slide_planner.py                       # 页面规划、内容提取和对象分配
+│   ├── template_adapter.py                    # 适配目标版面并迁移可编辑对象
+│   └── template_inspector.py                  # 检查模板、初稿与可用版式
+├── examples/
+│   ├── check_v5.py                            # 可编辑节点与连线的端点
+│   ├── compact_edits_example.json
+│   ├── example_walkthrough.md
+│   └── minimal_slide_plan.json
+└── references/
+    ├── evidence_and_audit_rubric.md
+    └── layout_typography_spec.md
 ```
 
 ---
@@ -85,7 +100,7 @@ python scripts/ppt_toolkit.py audit \
   --out-dir /app/output
 ```
 
-### 3.3 本地一键复跑 v3 四场景基准套件与提交包合规检查
+### 3.3 本地四场景回归和包结构检查
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python -B scripts/self_benchmark.py
@@ -106,3 +121,7 @@ python3 -B scripts/page_review.py --out /app/output --work /app/work
 ```
 
 目录中有多份演示稿时加 `--pptx 文件路径`。有本轮原生导出的 PDF 时加 `--pdf 文件路径`。文件均须来自同一轮构建。脚本重开可编辑演示稿，对照讲稿、来源和导出文字层，在工作目录保存 page_review.json。再次运行时按页序比较 XML、讲稿、媒体和引用的摘要值。遇到页码重排、数字转为轮廓、隐藏幻灯片或图表标签时，应回到原始页面人工复核。
+
+## 复测科研表格的可编辑性
+
+运行 `python -B examples/check_stability.py`，或加 `--keep demo-new` 保存到尚未存在的新目录。测试创建带合并表头、上下标、斜体、链接和多段文字的演示稿及目标模板，通过实际迁移命令生成 PPTX 后重开。核对表格字符位置、图表序列、嵌入工作簿和四页备注。另改动一个单元格，检查新内容保留且该格进入人工复核清单。只检查链接目标，不访问链接。

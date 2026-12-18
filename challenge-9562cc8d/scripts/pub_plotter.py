@@ -1618,12 +1618,16 @@ def _render_kernel_figure(
         for ti, t_lbl in enumerate(ax_z.get_yticklabels()):
             t_lbl.set_gid(f"panel_0_ytick_{ti}")
         ax_z.set_ylim(-0.62, m_feats - 0.38)
-        xlab_z = ax_z.set_xlabel("Pooled-SD Standardized Score Z = (x − μ_pooled) / s_pooled (Mean ± Pointwise 95% t-CI)")
+        xlab_z = ax_z.set_xlabel("Standardized mean (all groups = 0) and pointwise 95% t-CI")
         xlab_z.set_gid("panel_0_xlabel")
-        eff_order_lbl = "ANOVA η²" if primary_family == "parametric_normal_theory" else "KW ε²"
+        # The recommender sorts by rank effect even when the overlay selects a mean test.
+        eff_order_lbl = "rank effect" if ranked_info else "source order"
+        group_name = _safe_canvas_label(_lbl(gcol), cmap_pts, alias_reg, used_aliases, prefix="Group")
+        if len(group_name)>20:
+            group_name="Group"
         _set_panel_header(
             ax_z, "(a)",
-            f"Standardized {len(ordered_feats)}-Feature Cultivar Profile (Ordered by {eff_order_lbl})",
+            f"Standardized {len(ordered_feats)}-Feature {group_name} Profile ({eff_order_lbl})",
             panel_idx=0, col_frac=0.95,
         )
 
@@ -1665,7 +1669,7 @@ def _render_kernel_figure(
             )
             panels_manifest.append(pm)
 
-        fig_title = custom_title or f"Horizontal {len(ordered_feats)}-Feature Standardized Cultivar Profile & Raw-Unit Distributions"
+        fig_title = custom_title or f"Horizontal {len(ordered_feats)}-Feature Standardized {group_name} Profile & Raw-Unit Distributions"
 
     # 4. 4-Panel Multivariate Regression & Unconnected Cross-Sectional Stratum Diagnostics (1,030-row Concrete)
     elif chart_kind == "multivariate_regression_diagnostics" and ycol:
@@ -2400,11 +2404,19 @@ def _render_kernel_figure(
     # 7. Annotated Correlation Heatmap (All 13+ features, WCAG luminance-calibrated cell text contrast!)
     elif chart_kind == "annotated_correlation_heatmap":
         cont_cols = list(role_summary["continuous_feature_columns"])[:24]
-        sub_c = df[cont_cols].dropna()
+        sub_c = df[cont_cols].replace([np.inf, -np.inf],np.nan).dropna()
         method = "spearman" if primary_family.startswith("nonparametric") else "pearson"
         disp_mode = decision.get("matrix_display_mode", "full_square")
         m_dim = len(cont_cols)
-        corr_mat = np.eye(m_dim, dtype=float)
+        # Constant variables can emerge after listwise deletion. An undefined
+        # association must never share a value or an annotation with a measured zero.
+        eligible = [len(sub_c)>=3 and sub_c[c].nunique()>1 for c in cont_cols]
+        unavailable = {c: ("fewer than three complete records" if len(sub_c)<3 else "constant on complete records")
+                       for c, valid in zip(cont_cols,eligible) if not valid}
+        corr_mat = np.full((m_dim,m_dim),np.nan,dtype=float)
+        for k,ok in enumerate(eligible):
+            if ok:
+                corr_mat[k,k]=1.0
         p_holm_mat: list[list[float | None]] = [[None for _ in range(m_dim)] for _ in range(m_dim)]
         raw_pair_ps: list[float | None] = []
         pair_coords: list[tuple[int, int]] = []
@@ -2412,12 +2424,12 @@ def _render_kernel_figure(
             for j in range(i + 1, m_dim):
                 xi = sub_c[cont_cols[i]].to_numpy(dtype=float)
                 xj = sub_c[cont_cols[j]].to_numpy(dtype=float)
-                if xi.size >= 3 and np.std(xi) > 0 and np.std(xj) > 0:
+                if eligible[i] and eligible[j]:
                     r_ij, p_ij = (stats.spearmanr(xi, xj) if method == "spearman" else stats.pearsonr(xi, xj))
-                    r_val = float(r_ij) if np.isfinite(r_ij) else 0.0
+                    r_val = float(r_ij) if np.isfinite(r_ij) else np.nan
                     p_val: float | None = float(p_ij) if np.isfinite(p_ij) else None
                 else:
-                    r_val, p_val = 0.0, None
+                    r_val, p_val = np.nan, None
                 corr_mat[i, j] = corr_mat[j, i] = r_val
                 raw_pair_ps.append(p_val)
                 pair_coords.append((i, j))
@@ -2425,7 +2437,7 @@ def _render_kernel_figure(
         adj_pair_ps = holm_bonferroni_optional(raw_pair_ps)
         star_lookup: dict[tuple[int, int], str] = {}
         for (i, j), padj in zip(pair_coords, adj_pair_ps):
-            p_holm_mat[i][j] = p_holm_mat[j][i] = (round(float(padj), 6) if padj is not None else None)
+            p_holm_mat[i][j] = p_holm_mat[j][i] = (float(padj) if padj is not None else None)
             st_star = p_to_stars(padj)
             star_lookup[(i, j)] = star_lookup[(j, i)] = ("" if st_star == "ns" else st_star)
 
@@ -2450,6 +2462,7 @@ def _render_kernel_figure(
 
         cmap_obj = matplotlib.colormaps["PuOr"].copy()
         cmap_obj.set_bad(color="white")
+        plot_mat=np.ma.masked_invalid(plot_mat)
         norm_obj = matplotlib.colors.Normalize(vmin=-1.0, vmax=1.0)
         im = ax.imshow(plot_mat, cmap=cmap_obj, norm=norm_obj, aspect="equal")
         im.set_gid("panel_0_heatmap_image")
@@ -2474,17 +2487,19 @@ def _render_kernel_figure(
                 if disp_mode == "lower_triangle_with_diagonal" and c_j > r_i:
                     continue
                 val = float(corr_mat[r_i, c_j])
-                rgba = cmap_obj(norm_obj(val))
+                rgba = cmap_obj(norm_obj(val)) if math.isfinite(val) else (1.,1.,1.,1.)
                 txt_col, bg_hex, wcag_cr = _best_text_color_for_rgba(rgba)
                 min_cell_wcag = min(min_cell_wcag, wcag_cr)
                 star_s = "" if (r_i == c_j or not draw_stars) else star_lookup.get((r_i, c_j), "")
                 cell_s = f"{val:.2f}{star_s}" if draw_stars else f"{val:.2f}"
+                if not math.isfinite(val):
+                    cell_s="NA"
                 t_cell = ax.text(c_j, r_i, cell_s, ha="center", va="center", color=txt_col, fontsize=7.0)
                 t_cell.set_gid(f"panel_0_hmcell_{r_i}_{c_j}")
                 cell_contrast_records.append({
                     "row": r_i,
                     "col": c_j,
-                    "value": round(val, 6),
+                    "value": round(val, 6) if math.isfinite(val) else None,
                     "text": cell_s,
                     "bg_hex": bg_hex,
                     "text_hex": txt_col,
@@ -2509,7 +2524,10 @@ def _render_kernel_figure(
             "stars_drawn_in_cells": draw_stars,
             "min_cell_text_wcag_contrast": round(min_cell_wcag, 3) if math.isfinite(min_cell_wcag) else None,
             "cell_annotations": cell_contrast_records,
-            "corr_matrix": [[round(float(corr_mat[i, j]), 6) for j in range(m_dim)] for i in range(m_dim)],
+            "corr_matrix": [[round(float(v),6) if math.isfinite(v) else None for v in row] for row in corr_mat],
+            "unavailable_columns": unavailable,
+            "excluded_incomplete_n": len(df)-len(sub_c),
+            "finite_off_diagonal_pairs": int(np.isfinite(np.triu(corr_mat,1)[np.triu_indices(m_dim,1)]).sum()),
             "p_holm_matrix": p_holm_mat,
             "x_scale": "matrix",
             "y_scale": "matrix",
@@ -3009,11 +3027,18 @@ def build_per_panel_caption_records(
         elif ptype == "standardized_zscore_profile":
             feats = p.get("features", [])
             g_map = ", ".join(f"{gs['group']} ($n = {gs['n']}$, marker `{gs['marker']}`, `{gs['color_hex']}`)" for gs in p.get("group_summaries", []))
+            actual_ns = []
+            for g in p.get("group_summaries", []):
+                counts = [int(q["n"]) for q in (g.get("feature_z_summaries") or {}).values()]
+                if counts:
+                    actual_ns.append(str(g["group"]) + ": " + (str(min(counts)) if min(counts)==max(counts)
+                                     else f"{min(counts)}–{max(counts)}"))
             prose = (
-                f"**{pid}** Horizontal {len(feats)}-feature cultivar dot-and-interval standardized profile "
-                f"($N = {p['n_analyzed']}$; unit: dimensionless pooled-sample $Z = (x - \\mu_{{\\text{{pooled}}}})/s_{{\\text{{pooled}}}}$ using pooled sample SD $s_{{\\text{{pooled}}}}$ across all valid observations; source: `{src_locator}`): "
+                f"**{pid}** Horizontal {len(feats)}-feature dot-and-interval standardized profile by `{p.get('group_col')}` "
+                f"(legend = cohort sizes; effective sample sizes across features: {', '.join(actual_ns)}). "
+                f"($N = {p['n_analyzed']}$; unit: dimensionless pooled-sample $Z = (x - \\mu_{{\\text{{pooled}}}})/s_{{\\text{{pooled}}}}$ using pooled sample SD $s_{{\\text{{pooled}}}}$ across observations with nonmissing group and feature; source: `{src_locator}`): "
                 f"unconnected group point estimates show group standardized means with pointwise two-sided 95% $t$-CIs ($\\bar{{Z}}_g \\pm t_{{0.975, n_g-1}}\\cdot s_{{Z,g}}/\\sqrt{{n_g}}$; interval bars omitted for singleton/zero-variance cells, which are marked separately with open symbols) "
-                f"relative to the dashed zero reference ($Z = 0$). Groups: {g_map}. Feature labels carry omnibus stars adjusted via Holm-Bonferroni across all $M = {len(feats)}$ features (full numerical matrix in `{manifest_filename}`)."
+                f"relative to the dashed zero reference ($Z = 0$). Groups: {g_map}. Feature labels carry omnibus stars adjusted via Holm-Bonferroni across all $M = {len(feats)}$ features (full numerical matrix in `{manifest_filename}`). The center and SD are estimated once per feature and held fixed for these descriptive intervals. They are not simultaneous confidence bands."
             )
             records.append({
                 "panel_id": pid,
@@ -3254,8 +3279,13 @@ def build_per_panel_caption_records(
                 f"**{pid}** Pooled {cols_cnt}×{cols_cnt} `{p['corr_method']}` correlation matrix across complete observations "
                 f"($N = {p['n_analyzed']}$; display: `{p.get('display_mode', 'full_square')}`; unit: dimensionless correlation $[-1.00, +1.00]$; source: `{src_locator}`): "
                 f"diverging `PuOr` colormap strictly anchored at $[{cb['vmin']:.2f}, {cb['vmax']:.2f}]$ with WCAG luminance-contrasted cell text (min contrast ratio $= {p.get('min_cell_text_wcag_contrast')}:1$); "
-                f"Holm-Bonferroni adjusted $p$-values across all $M = {fam_h}$ off-diagonal pairs are stored in `{manifest_filename}` (note: pooled correlations reflect overall sample variation rather than within-group partial correlations)."
+                f"Holm-Bonferroni adjusted $p$-values across $M = {fam_h}$ estimable off-diagonal pairs are stored in `{manifest_filename}` (note: pooled correlations reflect overall sample variation rather than within-group partial correlations)."
             )
+            prose += f" Listwise exclusions: {p.get('excluded_incomplete_n',0)} rows. NA indicates an undefined estimate, never zero."
+            if p.get("unavailable_columns"):
+                prose += " " + "; ".join(f"{k}: {reason}" for k,reason in p["unavailable_columns"].items()) + "."
+            if p.get("stars_drawn_in_cells"):
+                prose += " Stars use unrounded Holm-adjusted p: * < 0.05, ** < 0.01, *** < 0.001."
             records.append({
                 "panel_id": pid,
                 "panel_type": ptype,

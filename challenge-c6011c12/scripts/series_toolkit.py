@@ -230,7 +230,14 @@ def cmd_build(args: argparse.Namespace) -> int:
             print(json.dumps({"error": "--contract-only requires --case /input/case.json."}, ensure_ascii=False))
             return 2
         build_summary = json.loads(bs_path.read_text(encoding="utf-8"))
-        audit_report = json.loads(aud_path.read_text(encoding="utf-8"))
+        if not build_summary.get("delivery_pairs"):
+            print(json.dumps({"error":"Rebuild before reusing artifacts without matching panel records."}))
+            return 2
+        audit_report = audit_series(args.plan,bs_path,args.output)
+        atomic_write_json(aud_path,audit_report)
+        if not audit_report["passed"]:
+            print(json.dumps({"error":"Outputs changed or require review. Check audit_report.json before finalizing."}))
+            return 2
         fin_status, unmapped_req = _project_and_finalize_contract(
             args.case, work_dir, args.output, build_summary, audit_report, args.patch, strict=strict
         )

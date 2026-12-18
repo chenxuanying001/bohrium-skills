@@ -9,6 +9,8 @@ Read the actual case and task before choosing the page order. Prioritize the req
 
 Use examples/minimal_build_spec.json or examples/minimal_edit_plan.json for the exact schema before authoring. Preserve original slide IDs, chart workbooks and unrequested content. For a local change, list the allowed object IDs and compare the page diff afterward. Separate percentage points from relative percentage change. Keep error bars and report their meaning only when stated in the source.
 
+原生图表修改按 `slide_id`、`target_shape_id`、系列及类别定位。在 `update_chart_data` 的 `updates` 中逐点列出 `series`、`category`、`expected_old_value`、`new_value`。同名项加零基 `series_index` 或 `point_index`，两种定位需指向同一对象。工作表含公式、旧值与图表不一致或数据范围含糊时，先回到数据源核实。不得清空或覆盖公式。每批修改失败时回退该批图表数值。重开文件复核源工作表和缓存。重绘柱形图的数值轴默认包括零。明确要求局部轴域时才设置 `preserve_axis_limits: true`，核查图上截断提示及误差线。
+
 ## Quick check after saving each revision
 
 Run the command below after the build. Add `--pptx PATH` if there are multiple decks and `--pdf PATH` only when the Office export for this revision succeeded. Use the flags to check images and source claims, then correct the author plan. Rerun after editing. The report stays in the work directory. Diagnostic previews cannot verify Office playback.

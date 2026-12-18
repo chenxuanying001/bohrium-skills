@@ -1,136 +1,50 @@
 ---
 name: sci-multistep-analysis-orchestrator
-description: "Run a reproducible scientific workflow on SQLite, CSV, TSV and JSON data. Reconcile sources, align units, audit exclusions, test group differences or model a response, then link figures and report claims to verified metrics."
+description: "Multi-step research analysis for SQLite and tables, from source reconciliation to cleaned rows, inference, figures and a replayable report. 多步骤科研分析与分组验证。"
 ---
 
-# Scientific Multi-Step Data Analysis Orchestrator (`sci-multistep-analysis-orchestrator`)
+# 多步骤数据分析
 
-## 1. Decide the unit of analysis before running the workflow
+用同一份可定位的清洗表完成导入、清洗、推断、绘图和报告。若任务只要求其中一项，优先满足原问题。
 
-Read the full case and task. Write down the requested population, observation key, group or outcome, comparison direction, units, relevant source tables, required filenames and JSON types. Use the requested language. Keep the original inputs unchanged. The pipeline is a starting point for answering the actual questions.
-
-- Inspect the data dictionary and table keys. A group code can be numeric. A repeated patient is a cluster, not a duplicate. Use `id_columns: []` to disable inferred primary keys when none exist. For paired, repeated-measure, longitudinal or time-series questions, use a design-specific analysis with matched identifiers or the requested model. Do not present the independent-group routine as valid for dependent rows.
-- Check the input preview against the full file. Tabular role candidates use up to 200 rows for files up to 4 MiB. Confirm aliases, mixed units and decimal separators. Resolve conflicting sources by the task instructions, keeping the discrepancy record. Preserve missingness unless a policy is specified. Use column-specific codes (`"missing_by_column":{"assay":[-999]}`) and `required_columns` for mandatory complete-case fields. Avoid global deletion by default.
-- Distinguish rows imported, rows retained and the sample for each test. Refer to `/test_cohorts` in the Stage 5 evidence bundle. For each conclusion state the contrast direction, raw units or rank meaning, denominator, uncertainty and multiplicity family. If a requested analysis is missing, compute it with a separate reproducible script, record inputs and evidence, then fill the contract. Never use the top-ranked p-value as a substitute for the specified contrast.
-- Open each requested figure and verify labels, axes and plotted counts. Check any deliverable requested in the task text even if the JSON schema omits it. Only report success after verifying every required file. If blocked, save partial evidence and explain what remains.
-
-## 2. Locate the Installed Skill Root
+先读 `/input/task.md`、`/input/case.json` 和实际材料，列出每个要回答的问题、输出路径和 `output_contract` 必填项。保留原始输入。下面按安装路径运行，本地复现可替换四个路径。
 
 ```bash
-for d in /skills/weekly-skill /app/submission .; do
-  if [ -f "$d/scripts/pipeline_toolkit.py" ]; then SKILL_ROOT="$d"; break; fi
-done
-test -n "$SKILL_ROOT" || { echo "Locate the installed SKILL.md and scripts first"; exit 1; }
-echo "Using SKILL_ROOT=$SKILL_ROOT"
+S=/skills/weekly-skill/scripts
+C=/input/case.json
+W=/app/work
+O=/app/output
 ```
 
----
-
-## 3. Task-First Residual-Work Loop & Finish Gate
-
-> **Core Execution Rule**: Read the **entire** `/input/case.json` AND `/input/task.md` first. Never assume default column roles or hardcoded dataset numbers—derive every SQL join, role binding, discrepancy locator, duplicate count, and statistical value strictly from the runtime files and `/app/output/canonical_metrics.json`.
-
-### Step 1 — Run `early` `inspect`, Review `plan_proposal` Against Full `task.md` & Lock `analysis_plan.json`
-
-1. Read `/input/case.json` and the **full text** of `/input/task.md` (plus `environment/resources.yaml` if present), then run `inspect` (initializes `/app/output/result.json` in `early` without loading `matplotlib`):
+## 确认来源和分析单位
 
 ```bash
-python3 "$SKILL_ROOT/scripts/pipeline_toolkit.py" inspect \
-  --case /input/case.json \
-  --work /app/work \
-  --output /app/output
+python3 -B "$S/pipeline_toolkit.py" inspect --case "$C" --work "$W" --output "$O"
 ```
 
-2. Compare `/app/work/case_inspection.json` (`plan_proposal` and `required_answer_inventory`) against `task.md`:
-   - Confirm authoritative data source (`preferred_authority`: `"sqlite"` vs. `"tabular"`), primary table / lookup joins, and companion snapshot reconciliation target.
-   - Confirm variable roles:
-     - Confirmed integer-coded categorical classes (`1, 2, 3` or `0, 1, 2`, even when named `class`, `cultivar`, or `target`) **must** bind to `group_column` (`"task_type": "grouped"`), never continuous regression.
-     - Continuous physical outcomes **must** bind to `target_column`, keeping discrete progression predictors as numeric predictors + `strata_column` (`"task_type": "regression"`).
-     - Unique surrogate keys (`id`, `sample_id`) belong in `id_columns`; repeated subject/batch keys belong in `cluster_columns`.
-   - Write `/app/work/analysis_plan.json` (see `references/analysis_plan_schema.md`) whenever explicit roles, custom read-only `sql_query`, `posthoc_method` (`"holm"` / `"tukey_kramer"` / `"games_howell"` / `"dunn_holm"`), `correlation_method`, unit conversions, `decimal_locale`, or non-default cleaning policies are required by `task.md`.
+打开 `case_inspection.json`，逐项对照 `plan_proposal`、`required_answer_inventory` 和原题。确认主表、字段别名、单位、分组、响应、重复测量的单位。原库和文本快照同时出现时核对行数、字段与差异，保留 SQL、连接键和无法匹配的记录。不要把跨表同名 id 当作外键。
 
-### Step 2 — Run the 5-Stage Checkpointed DAG & Inspect Residual Pointers
+需要指定口径时按 `references/analysis_plan_schema.md` 写 `/app/work/analysis_plan.json`。同值异号先保留并单列敏感性结果。相同配方的多个龄期不代表独立配方，字段名包含 age 的一部分也不一定表示时间。优先使用字典声明的字段角色。
+
+## 运行与复算
 
 ```bash
-python3 "$SKILL_ROOT/scripts/pipeline_toolkit.py" run \
-  --case /input/case.json \
-  --work /app/work \
-  --output /app/output
+python3 -B "$S/pipeline_toolkit.py" run --case "$C" --work "$W" --output "$O"
 ```
 
-*(Pass `--plan /app/work/analysis_plan.json` if created; `/app/work/analysis_plan.json` is also auto-discovered when present.)*
+1. 查看 `pipeline_ledger.json`、`analysis_report.md`、`canonical_metrics.json` 和 `verification_audit.json`。从原始行、排除原因、清洗行到每个检验的有效行逐段对账。抽一组从 CSV 重算统计量，打开图件检查图例、遮挡和实际分母。
+2. 分组比较写明检验前提、效应量和多重校正范围。回归区分样本内误差与留组误差。使用 `stage3_statistics.ols_regression.model_comparison` 时，按 `held_out_index.source_index` 回连清洗表的 `_orig_row_index`。检查每折训练秩、组重叠和可用行。未通过的折不参加选模。只观察到两个龄期时，不据此区分线性和对数形状。
+3. 结果缺少任务指定的解释字段时，以 `required_answer_inventory` 和未完成指针为准，写 `/app/work/agent_patch.json`。例如已有清洗行数可用 `{"patches":[{"path":"/cleaned_n","value":{"$metric":"row.cleaned_n"}}]}` 绑定。仅在原契约存在此路径时采用。人工结论要解释条件、精度与范围。
 
-Inspect the compact CLI JSON output:
-- `unresolved_required_pointers`: lists **only** the required `output_contract` JSON pointers not yet populated by deterministic parent-evidence projection.
-- Also inspect `/app/output/analysis_report.md`, `/app/output/source_reconciliation.json`, `/app/output/canonical_metrics.json`, and visually inspect `/app/output/figures/primary_analysis_figure.png` when visual tools are available.
+核对分母时从 `analysis_report.md` 打开相对链接与 PNG 预览，保留同级 `figures/` 和数据表。用 `descriptive_replay.csv` 对照每列单位、有效值数、缺失数与分位数。总清洗行数、单列有效数、模型完整行数和图中分组数可能不同。`descriptive_csv_replay` 报错时先按字段回查清洗表和第 3 阶段，再重新生成报告。
 
-### Step 3 — Author Typed Evidence-Bound `/app/work/agent_patch.json`
-
-Map every pointer in `unresolved_required_pointers`—plus task-specific narrative conclusions answering every question in `task.md`—into `/app/work/agent_patch.json`. Use **typed metric/evidence bindings** so numbers never drift from `canonical_metrics.json`:
-
-- `{"$metric": "<metric_id>"}` — injects the exact typed numeric `value` from `/app/output/canonical_metrics.json`.
-- `{"$metric_formatted": "<metric_id>"}` — injects the canonical formatted string from `canonical_metrics.json`.
-- `{"$evidence": "/<bundle_pointer>"}` — injects a structured subtree from the Stage 5 evidence bundle (e.g. `"/sql_query"`, `"/source_reconciliation"`, `"/duplicate_analysis"`, `"/statistical_results"`, `"/figures"`, `"/report_path"`).
-- Inline string interpolation: `"Analyzed N={{metric:row.cleaned_n}} records (raw={{metric:row.raw_n}}, dropped={{metric:row.dropped_n}}); duplicate clusters={{metric:row.feature_replicate_clusters_n}} (excess={{metric:row.feature_replicate_excess_n}})."`
-
-```json
-{
-  "status": "success",
-  "patches": [
-    {
-      "path": "/cleaned_n",
-      "value": {"$metric": "row.cleaned_n"}
-    },
-    {
-      "path": "/sql_query",
-      "value": {"$evidence": "/sql_query"}
-    },
-    {
-      "path": "/conclusion",
-      "value": "Case-specific synthesis answering every task.md question using {{metric:row.cleaned_n}} verified rows, SQL/snapshot reconciliation findings, sensitivity audit, and /app/output/... artifacts."
-    }
-  ]
-}
-```
-
-**Patch Validation Rules**: Patch only declared contract pointers inside `additionalProperties: false` objects, never use negative array indices, and match exact JSON types (`boolean` vs. `string`, `integer` vs. non-integral `number`). Invalid patches are never silently discarded—Stage 5 rejects them with exit code `2` and details in `patch_disposition.errors`.
-
-### Step 4 — Seal Stage 5 & Pass the Strict Verification Gate
+## 局部修复和验收
 
 ```bash
-python3 "$SKILL_ROOT/scripts/pipeline_toolkit.py" run-stage \
-  --stage 5 \
-  --case /input/case.json \
-  --work /app/work \
-  --output /app/output \
-  --require-complete-answers
-
-python3 "$SKILL_ROOT/scripts/pipeline_toolkit.py" verify \
-  --work /app/work \
-  --output /app/output \
-  --case /input/case.json \
-  --require-complete-answers
+python3 -B "$S/pipeline_toolkit.py" run-stage --stage 5 --case "$C" --work "$W" --output "$O" --require-complete-answers
+python3 -B "$S/pipeline_toolkit.py" verify --case "$C" --work "$W" --output "$O" --require-complete-answers
 ```
 
-**CLI Exit Code Contract**:
-- `0`: All cross-stage checks passed, contract valid, patch accepted, and all required answers populated.
-- `1`: Execution or cross-stage evidence integrity error (`verification_audit.json` lists failing checks).
-- `2`: `output_contract` schema violation or `agent_patch.json` rejected (`patch_disposition.errors` pinpoints the exact pointer; fix `agent_patch.json` and re-run Stage 5).
-- `3`: Stale upstream checkpoint detected during `run-stage` (execute the exact `resume_command` printed in stdout, e.g. `run --from-stage 2`).
-- `4`: One or more required contract pointers remain unmapped (`unresolved_required_pointers`).
+只改报告或补丁时可复跑第 5 阶段。改了数据或计划要从首个受影响的阶段重算，不能直接重签旧结果。核实 `complete_and_verified`，保留失败原因与已验证的部分。
 
----
-
-## 4. Scientific Integrity & Failure-Handling Boundaries
-
-1. **Runtime-Only Evidence Attribution**: Derive all row counts, version discrepancy locators, replicate clusters, and test statistics exclusively from the runtime input files and `/app/output/` artifacts (`source_reconciliation.json`, `reconciliation_discrepancies.json`, `duplicate_clusters_full.json`, `canonical_metrics.json`). Never cite memorized textbook values without runtime verification.
-2. **Estimand & Design Honesty**: Distinguish mean-based parametric estimands from rank-based stochastic dominance (`Mann-Whitney U` / `Kruskal-Wallis H`), distinguish pooled marginal correlations from within-group correlations (checking `within_group_correlations.simpson_sign_reversals`), label discrete progression summaries as **unadjusted cross-sectional strata** unless longitudinal subject IDs exist, and emit `null` CIs on singleton ($n=1$) or unidentifiable/aliased nodes.
-3. **Honest Degraded Status**: On corrupt SQLite files, failed explicit SQL queries, missing declared inputs, 0-row tables, or all-null/zero-variance features, preserve partial artifacts, log structured exception codes in `uncertainty`, and keep `status` as `"partial"`—never fabricating scientific data or falling through silently to an unrelated table.
-
----
-
-## 5. Bundled References & Illustrative Examples
-
-- `analysis_plan.json` configuration schema & role/policy options: `references/analysis_plan_schema.md`
-- Statistical decision tree, contrasts, scaled-SVD OLS, grouped CV & exact metric IDs: `references/statistical_methodology_guide.md`
-- Minimal synthetic walkthrough (clearly labeled illustrative example): `examples/synthetic_minimal_walkthrough.md`
+最终核对 `/app/output/result.json` 的 `case_id`、必填项、类型、文件路径和实际产物。让每个结论都有对应证据。写清来源、变化与未决事项。若资料、工具或有效样本不足，交回可核验部分并说明限制。依赖与完整命令见 `README.md`。

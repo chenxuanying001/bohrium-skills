@@ -1026,6 +1026,8 @@ def _normalize_grid_to_table(
             faults.append(f"header_mojibake:{rh}->{repaired_h}")
         repaired_h = INVISIBLE_CHARS_RE.sub("", repaired_h)
         repaired_h = SPECIAL_SPACES_RE.sub(" ", repaired_h).translate(FULLWIDTH_TRANSLATION).strip()
+        # Header aliases stay intact; normalize only an explicit bracketed unit.
+        repaired_h = re.sub(r"([\[(])([^()\[\]]+)([\])])$", lambda h: h[1]+normalize_unit_glyphs(h[2])+h[3], repaired_h)
         m_u = re.match(r"^(.*?)\s*[\[\(]([A-Za-zμµ°℃%/0-9·\-^⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹\s]+)[\]\)]\s*$", repaired_h)
         base_name = repaired_h or f"unnamed_col_{c_i + 1}"
         inline_unit: str | None = None
@@ -1718,7 +1720,83 @@ def _infer_symbolic_limit_kind(sym_key: str) -> str:
     return "generic"
 
 
+# Only normalize compatibility characters in measurement suffixes and explicit
+# unit fields. Broad NFKC across a cell would flatten superscript exponents or IDs.
+_UNIT_GLYPHS = str.maketrans({
+    **{chr(i): chr(i - 0xfee0) for i in (*range(0xff21,0xff3b), *range(0xff41,0xff5b))},
+    "℉": "°F", "℃": "°C", "㎎": "mg", "㎍": "μg", "㎖": "mL", "㎏": "kg",
+    "㎜":"mm", "㎝":"cm", "㎥":"m3", "㎤":"cm3", "ℓ":"L", "K":"K",
+    "／":"/", "⁄":"/", "∕":"/", "∙":"·", "⋅":"·", "−":"-", "％":"%",
+})
+def normalize_unit_glyphs(text: str) -> str:
+    value=text.translate(_UNIT_GLYPHS)
+    return re.sub(r"\s*([/·])\s*", r"\1", value).strip()
+
+
+def _numeric_code(value: str) -> Decimal | None:
+    """Return the exact finite decimal value of a simple numeric code."""
+    text = str(value).strip().translate(FULLWIDTH_TRANSLATION).replace("−", "-")
+    if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", text):
+        return None
+    try:
+        code = Decimal(text)
+        return code if code.is_finite() else None
+    except InvalidOperation:
+        return None
+
+
+_DEFAULT_DECIMAL_MISSING = frozenset(
+    code for token in DEFAULT_MISSING_TOKENS if (code := _numeric_code(token)) is not None
+)
+
+
 def classify_cell_token(
+    raw_val: str,
+    is_explicit_null: bool = False,
+    is_missing_key: bool = False,
+    extra_missing_tokens: set[str] | None = None,
+    is_identifier: bool = False,
+    allow_censor_tokens: bool = True,
+    disable_negative_sentinels: bool = False,
+    number_locale: str = "auto",
+    allowed_values: set[str] | None = None,
+    extra_invalid_tokens: set[str] | None = None,
+    extra_nd_tokens: set[str] | None = None,
+    numeric_codes: bool = True,
+) -> dict[str, Any]:
+    """Keep exact vocabulary matches first. Compare only unambiguous scalar measurements."""
+    info = _classify_lexical_token(
+        raw_val, is_explicit_null, is_missing_key, extra_missing_tokens, is_identifier,
+        allow_censor_tokens, disable_negative_sentinels, number_locale, allowed_values,
+        extra_invalid_tokens, extra_nd_tokens,
+    )
+    if (not numeric_codes or is_identifier or info["category"] not in ("valid_numeric", "true_zero")
+            or info.get("ambiguous_comma") or "dispersion_str" in info):
+        return info
+    value = _numeric_code(info.get("primary_str", ""))
+    if value is None:
+        return info
+
+    # Test before unit conversion and rounding. No float tolerance or interval substitutions.
+    def matches(tokens):
+        return any(_numeric_code(t) == value for t in (tokens or ()))
+
+    if matches(extra_invalid_tokens):
+        kind = "invalid_fault"
+    elif ((not disable_negative_sentinels and value in _DEFAULT_DECIMAL_MISSING)
+          or matches(t for t in (extra_missing_tokens or ())
+                     if not (disable_negative_sentinels and str(t).startswith("-999")))):
+        kind = "missing_entry"
+    elif allow_censor_tokens and matches(extra_nd_tokens):
+        kind = "not_detected"
+    else:
+        return info
+    return {"category": kind, "subkind": "numeric_equivalent_code",
+            "faults": [*info.get("faults", []), "numeric_code_equivalence:" + kind],
+            "raw_token": raw_val, "clean_preview": None}
+
+
+def _classify_lexical_token(
     raw_val: str,
     is_explicit_null: bool = False,
     is_missing_key: bool = False,
@@ -1770,6 +1848,15 @@ def classify_cell_token(
     if "−" in repaired:
         repaired = repaired.replace("−", "-")
         faults.append("unicode_minus_u2212")
+
+    if not is_identifier:
+        suffix = re.search(r"(?<=\d)(\s*)([°℉℃㎎㎍㎖㎏㎜㎝㎥㎤ℓKμµA-Za-zＡ-Ｚａ-ｚ][^,;]*)$",repaired)
+        if suffix:
+            raw_suffix=suffix.group(2)
+            normalized=normalize_unit_glyphs(raw_suffix)
+            if normalized != raw_suffix.strip() and any(ord(c)>127 for c in raw_suffix):
+                repaired=repaired[:suffix.start(2)]+normalized
+                faults.append("unit_compatibility_glyphs")
 
     stripped = repaired.strip()
     if stripped != repaired and stripped != "":

@@ -114,6 +114,9 @@ def summarize(deck, output, pdf=None):
         for shape in visible:
             if shape.has_chart:
                 media.append(digest(shape.chart.part.blob))
+                book=shape.chart.part.chart_workbook.xlsx_part
+                if book is not None:
+                    media.append(digest(book.blob))
             elif shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
                 try:
                     media.append(digest(shape.image.blob))
@@ -168,4 +171,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

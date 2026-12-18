@@ -1674,6 +1674,12 @@ def generate_and_reconcile_quality_report(
                     info["detail_rows"] += 1
                     state = row["statuses"].get(cname, "missing_entry")
                     info["status_counts"][state] = info["status_counts"].get(state,0) + 1
+                    # A numeric zero in the cleaned table can have three different origins.
+                    zs=info.setdefault("zero_audit", {"input_zero":0, "exact_after_affine":0, "display_rounding":0})
+                    zs["input_zero"] += int(state=="true_zero")
+                    zs["exact_after_affine"] += int(bool((row.get("exact_affine_zero") or {}).get(cname)))
+                    zs["display_rounding"] += int(bool((row.get("rounded_to_zero") or {}).get(cname)))
+                    info["nonblank"] = info.get("nonblank",0) + int(row["values"].get(cname) not in (None,""))
                     val = row["unrounded_decimals"].get(cname)
                     if val is not None:
                         for k,op in (("observed_min",min), ("observed_max",max)):
@@ -1793,6 +1799,30 @@ def generate_and_reconcile_quality_report(
                 f"{ci['unit_conversions_all_staged_rows']} | {ci['qc_findings_count']} |"
             )
 
+        for col, details in columns_report.items():
+            split = details.get("detail_by_metric") or {}
+            if not split:
+                continue
+            md_lines.extend(["",f"### Detail rows for `{_esc_md(col)}` by `{_esc_md(details['metric_selector'])}`", "",
+                "| Metric | Target unit | Rows | Nonblank | Valid | Source zero | ND | Censored | Missing | Invalid | Review (table / row) |",
+                "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"])
+            for label, unit_block in split.items():
+                counts=unit_block["status_counts"]
+                if sum(counts.values()) != unit_block["detail_rows"]:
+                    raise ValueError("Detail status partition did not reconcile")
+                places=unit_block["review_locations"]
+                locs=", ".join(f"{_esc_md(a)} / {b}" for a,b,_ in places[:4]) or "—"
+                if len(places)>4:
+                    locs+=f" (+{len(places)-4})"
+                cens=counts.get("below_detection_limit",0)+counts.get("above_quantification_limit",0)
+                md_lines.append(
+                    f"| {_esc_md(label or '(missing)')} | {_esc_md(unit_block['rule'].get('target_unit') or 'unresolved')} | "
+                    f"{unit_block['detail_rows']} | {unit_block['nonblank']} | {counts.get('valid',0)} | "
+                    f"{counts.get('true_zero',0)} | {counts.get('not_detected',0)} | {cens} | "
+                    f"{counts.get('missing_entry',0)} | {counts.get('invalid_fault',0)} | {locs} |")
+            md_lines.extend(["","Review locations include flagged rows. See `quality_report.json` for the complete list, "
+                            "unrounded ranges and zero audit. Nonblank is a separate CSV check. "
+                            "Do not pool different quantities or treat these aggregate rows as subjects."])
         md_lines.extend(
             [
                 "",
