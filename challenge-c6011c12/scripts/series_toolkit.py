@@ -56,6 +56,8 @@ def _collect_blocker_codes(audit_report: dict[str, Any], fin_status: dict[str, A
     dims = audit_report.get("dimensions") or {}
     aa = dims.get("asset_accuracy") or {}
     if not aa.get("passed", True):
+        if aa.get("symbol_hash_mismatches"):
+            codes.append("CANONICAL_ARTWORK_CHANGED")
         if aa.get("asset_count_mismatches"):
             codes.append("ASSET_COUNT_MISMATCH")
         if aa.get("per_node_asset_mismatches"):

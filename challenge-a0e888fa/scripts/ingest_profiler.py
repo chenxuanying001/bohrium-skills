@@ -2245,7 +2245,7 @@ def _is_dictionary_headers(low_hdrs: set[str]) -> bool:
     has_name = bool(
         low_hdrs & {"field", "column", "col_name", "field_name", "column_name", "字段", "列名", "字段名", "变量名"}
     )
-    has_ambiguous_name = bool(low_hdrs & {"name", "metric", "variable", "指标"})
+    has_ambiguous_name = bool(low_hdrs & {"name", "metric", "metric_id", "metric_code", "variable", "指标", "指标编码"})
     strong_schema_meta = {
         "type", "dtype", "data_type", "target_unit", "standard_unit", "source_unit",
         "description", "min", "max", "min_value", "max_value", "range", "valid_range",
@@ -2315,6 +2315,7 @@ def parse_dictionary_and_workorder_docs(
 ) -> dict[str, Any]:
     """Extract dictionary field definitions, per-metric rules, workorder settings & per-instruction resolution records."""
     extracted_fields: dict[str, dict[str, Any]] = {}
+    metric_sources: dict[str, list[str]] = {}
     workorder_rules: dict[str, Any] = {}
     raw_excerpts: list[dict[str, str]] = []
     parse_diagnostics: list[dict[str, Any]] = []
@@ -2563,8 +2564,15 @@ def parse_dictionary_and_workorder_docs(
         def _is_meaningful(val: Any) -> bool:
             return val is not None and str(val).strip() != "" and str(val).strip().lower() not in NONE_PLACEHOLDERS
 
-        fname_val = _get_any("field", "column", "name", "metric", "variable", "col_name", "field_name", "column_name", "字段", "列名", "指标", "字段名", "变量名")
-        if not fname_val:
+        metric_name = _get_any("metric_id", "metric_code", "metric", "指标编码", "指标")
+        fname_val = _get_any("field", "column", "col_name", "field_name", "column_name", "字段", "列名", "字段名")
+        if fname_val is None and (metric_name is not None or ".metrics." in locator or ".metrics[" in locator):
+            fname_val = metric_name if metric_name is not None else _get_any("name", "variable", "变量名")
+            if fname_val is not None:
+                metric_sources.setdefault(str(fname_val).strip(), []).append(locator)
+        if fname_val is None:
+            fname_val = _get_any("name", "variable", "变量名")
+        if fname_val is None:
             return
         fname = str(fname_val).strip()
         rec = extracted_fields.setdefault(fname, {"name": fname})
@@ -3081,6 +3089,7 @@ def parse_dictionary_and_workorder_docs(
 
     return {
         "fields": extracted_fields,
+        "metric_sources": metric_sources,
         "workorder_rules": workorder_rules,
         "instruction_resolutions": instruction_resolutions,
         "unconsumed_workorder_instructions": unconsumed_instructions,

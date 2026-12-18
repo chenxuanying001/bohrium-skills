@@ -60,7 +60,7 @@ def _normalize_bytes_to_real_png(raw_bytes: bytes, dest_png: Path) -> dict[str, 
             if im.width < 24 or im.height < 24:
                 return None
             rgba = im.convert("RGBA")
-            rgb = rgba.convert("RGB")
+            rgb = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
             stat = ImageStat.Stat(rgb)
             max_std = max(stat.stddev) if stat.stddev else 0.0
             dest_png.parent.mkdir(parents=True, exist_ok=True)
@@ -136,7 +136,7 @@ def build_edit_mask_png(
     """Create an edit mask PNG (`0` black = protected locked scientific data; `255` white = editable style area)."""
     from PIL import Image, ImageDraw
 
-    w, h = max(32, int(width)), max(32, int(height))
+    w, h = max(1, int(width)), max(1, int(height))
     mask = Image.new("L", (w, h), 255)
     draw = ImageDraw.Draw(mask)
     for reg in protected_regions:
@@ -145,7 +145,7 @@ def build_edit_mask_png(
         rw = int(round(float(reg.get("width", reg.get("w", 0)))))
         rh = int(round(float(reg.get("height", reg.get("h", 0)))))
         if rw > 0 and rh > 0:
-            draw.rectangle([max(0, rx), max(0, ry), min(w - 1, rx + rw), min(h - 1, ry + rh)], fill=0)
+            draw.rectangle([max(0, rx), max(0, ry), min(w - 1, rx + rw - 1), min(h - 1, ry + rh - 1)], fill=0)
     dest_mask_png.parent.mkdir(parents=True, exist_ok=True)
     mask.save(dest_mask_png, format="PNG")
     raw = dest_mask_png.read_bytes()
@@ -208,14 +208,16 @@ def compile_validated_image_jobs(
         for role_id in regen_roles:
             rid = str(role_id).strip()
             entry = full_catalog.get(rid)
-            if not rid or (entry and entry.get("source_kind") in {"external_svg", "external_raster", "reference_symbol"} and not plan.get("allow_override_supplied_assets")):
+            if not rid or (entry and entry.get("source_kind") != "builtin_vector" and not plan.get("allow_override_supplied_assets")):
                 continue
             job_atts = list(style_ref_attachments)
             if rid in asset_png_map:
                 job_atts.append(asset_png_map[rid])
             prompt = (
                 f"[ROLE MASTER ICON] Localized, centered, text-free scientific symbol for recurring role '{rid}' "
-                f"({(entry or {}).get('scientific_meaning', rid)}). {style_anchor} Do NOT draw any text labels or frame borders."
+                f"({(entry or {}).get('scientific_meaning', rid)}). {style_anchor} Use a square transparent canvas, "
+                "one complete isolated object, consistent orthographic view and 10% clear margins. "
+                "Do not draw text, frames, shadows, measurement marks or additional objects."
             )
             jobs.append(
                 {
@@ -424,6 +426,9 @@ def verify_image_candidate(
         act_ar = cand_png_info["width"] / float(max(1, cand_png_info["height"]))
         if abs(exp_ar - act_ar) > 0.08:
             reasons.append(f"aspect_ratio_drift(expected={exp_ar:.3f}, actual={act_ar:.3f})")
+        elif any(job.get(k) for k in ("protected_regions","placement_slots","text_free_zones","empty_guard_zones")):
+            if [cand_png_info["width"],cand_png_info["height"]] != tdims:
+                reasons.append("registered_pixel_coordinates_require_exact_source_dimensions")
 
     # 2. Protected scientific data region verification (`protected_regions`)
     target_att = next((a for a in job.get("attachments", []) if a.get("role") == "target_panel"), None)
@@ -795,6 +800,8 @@ def execute_and_verify_image_jobs(
                     },
                 )
                 xml_str = ET.tostring(sym_el, encoding="unicode")
+                from style_and_asset_extractor import _canonical_symbol_hash
+                definition_hash = _canonical_symbol_hash(xml_str)
                 full_catalog[rid] = {
                     "asset_id": rid,
                     "symbol_id": sym_id,
@@ -805,13 +812,16 @@ def execute_and_verify_image_jobs(
                     "scientific_meaning": (full_catalog.get(rid) or {}).get("scientific_meaning", f"Verified generated master for {rid}"),
                     "aliases": sorted(set(((full_catalog.get(rid) or {}).get("aliases") or []) + [rid])),
                     "color_mode": "preserve_intrinsic",
-                    "definition_sha256": accepted_info["sha256"][:16],
+                    "definition_sha256": definition_hash,
+                    "image_sha256": accepted_info["sha256"],
                     "generated_by_tool": accepted_info["tool"],
                     "svg_symbol_xml": xml_str,
                 }
                 consumed_by_layer = "svg_defs_symbol_master"
                 approved_role_masters[rid] = {
                     "role_id": rid,
+                    "symbol_id": sym_id,
+                    "definition_sha256": definition_hash,
                     "approved_png": final_approved_path,
                     "sha256": accepted_info["sha256"],
                     "tool": accepted_info["tool"],

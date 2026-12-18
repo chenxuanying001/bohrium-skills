@@ -19,6 +19,7 @@ Fixes all v2 geometry and CSS fidelity gaps:
 from __future__ import annotations
 
 import functools
+import hashlib
 import math
 import os
 import re
@@ -114,8 +115,12 @@ def local_tag(elem: ET.Element) -> str:
 
 
 def slugify_id(raw: str) -> str:
-    s = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(raw).strip()).strip("_")
-    return s.lower() or "item"
+    """Keep ordinary lowercase IDs. Disambiguate lossy conversions such as 图甲/图乙 and CO/Co."""
+    value = str(raw).strip()
+    token = re.sub(r"[^a-zA-Z0-9_-]+", "_", value).strip("_").lower() or "item"
+    if value == token and len(token) <= 64:
+        return token
+    return token[:48] + "-" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
 
 
 def normalize_hex_color(raw: Any) -> str | None:
@@ -916,7 +921,8 @@ def namespace_svg_fragment_ids(elem: ET.Element, prefix: str, skip_root: bool = 
             continue
         old_id = node.get("id")
         if old_id:
-            base_new = f"{prefix}__{slugify_id(old_id)}"
+            # Local fragment names are already disambiguated by the sequence below.
+            base_new = f"{prefix}__{slugify_id(old_id.lower())}"
             cand_new = base_new
             seq = 2
             while cand_new in used_new_ids:

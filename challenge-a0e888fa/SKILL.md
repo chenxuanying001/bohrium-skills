@@ -1,6 +1,6 @@
 ---
 name: sci-data-cleaning-auditor
-description: "Clean published research tables using dictionaries and workorders. Preserve raw cells, units, status codes, duplicate resolution and QC. 科研汇总表清洗与逐格核对。"
+description: "Clean published tables with dictionaries, workorders and per-metric QC. 科研表格清洗、乱码修复、单位换算、缺失与异常判定、主键去重、质量报告和逐格复核。"
 ---
 
 # 科研数据清洗与处理
@@ -22,7 +22,9 @@ O=/app/output
 python3 -B "$S/data_toolkit.py" run --case "$C" --work "$W" --output "$O"
 ```
 
-核对 `workorder_compilation.json`、`cleaning_spec.draft.json` 与原文件。写 `/app/work/cleaning_overlay.json`，按需要覆盖 `cleaning_spec.json`。确认字符集、表头、源行定位、类型、主键、负值哨兵、重复冲突策略和合计行去向。只改有证据的设置。
+核对 `workorder_compilation.json`、`cleaning_spec.draft.json` 与原文件。若控制台出现 `draft_metric_binding`，先比对各指标的字典行、源记录数、目标单位和阈值。检查 `unresolved`、`unused` 和 `review`，逐一处理未匹配与冲突。查明来源后再映射异写，无法确认的指标须留空标记。若未识别长表，按下面示例显式配置，并移除草案中误作字段的指标名。复跑时核对保留的 `cleaning_spec.json` 是否仍适用。
+
+只把有证据的修改写入 `/app/work/cleaning_overlay.json`。确认字符集、表头、源行定位、类型、主键、负值哨兵、重复冲突策略和合计行去向。若要覆盖 `metric_rules`，应提供该列完整的指标映射。
 
 长表用 `metric_by` 区分指标，保留 `unit_column`。各指标的目标单位、舍入前界限和哨兵单独设定。仅在字典明确时填源单位。未知、冲突、单位前缀大小写存在歧义时分别标记，不据范围猜值。以下结构仅演示规则写法，列名和单位换成任务实际值。
 

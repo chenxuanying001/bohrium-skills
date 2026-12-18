@@ -21,6 +21,7 @@ Upgrades over v2 (closing every P0 #2 audit gap):
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import math
@@ -305,6 +306,14 @@ def audit_series(
     protected_layer_violations: list[dict[str, Any]] = []
 
     deliverable_errors: list[str] = []
+    masters = (bs.get("image_gen_report") or {}).get("approved_role_masters") or {}
+    for aid, master in masters.items():
+        if aid not in (plan.get("regenerate_role_masters") or []):
+            deliverable_errors.append(f"Unplanned generated asset: {aid}")
+            continue
+        full_catalog[aid] = {**full_catalog.get(aid, {}), "source_kind":"verified_generated_master",
+                             "symbol_id":master["symbol_id"], "definition_sha256":master["definition_sha256"],
+                             "image_sha256":master["sha256"]}
     figure_reports: list[dict[str, Any]] = []
 
     planned_figures = plan.get("figures") or []
@@ -566,6 +575,16 @@ def audit_series(
                 sym_id = cat_entry["symbol_id"]
                 expected_hash = cat_entry.get("definition_sha256")
                 sym_el = defs_symbols.get(sym_id)
+                if cat_entry.get("source_kind") == "verified_generated_master" and cat_entry.get("image_sha256"):
+                    try:
+                        images = [n for n in sym_el.iter() if local_tag(n) == "image"] if sym_el is not None else []
+                        uri = images[0].get("href", "") if len(images) == 1 else ""
+                        data = base64.b64decode(uri.split(",", 1)[1], validate=True)
+                        if hashlib.sha256(data).hexdigest() != cat_entry["image_sha256"]:
+                            raise ValueError("embedded master bytes differ")
+                    except (ValueError, IndexError):
+                        symbol_hash_mismatches.append({"figure_id": fid, "asset_id":aid_used,
+                                                       "reason":"approved_master_not_embedded_unchanged"})
                 if sym_el is not None and expected_hash and cat_entry.get("source_kind") != "external_raster":
                     actual_hash = _canonical_symbol_hash(ET.tostring(sym_el, encoding="unicode"))
                     if actual_hash != expected_hash:
@@ -617,6 +636,15 @@ def audit_series(
                         }
                     )
 
+        for ra in fp.get("required_assets", []):
+            if not ra.get("node_id"):
+                continue
+            node, aid = str(ra["node_id"]), str(ra["asset_id"])
+            expected = int(ra.get("required_count",1))
+            observed = actual_per_node_assets.get(node,Counter()).get(aid,0)
+            if observed != expected:
+                per_node_asset_mismatches.append({"figure_id":fid,"node_id":node,"expected_asset_id":aid,
+                                                  "expected_count":expected,"actual_count":observed})
         # Independent Per-Node Expected Binding Verification (catches swapped assets between nodes!)
         if fp.get("nodes"):
             for nd in fp["nodes"]:

@@ -1,6 +1,20 @@
 # 科研数据清洗与处理
 
-先看 `SKILL.md` 的最短流程。已有输入时按题目选择参数。独立验收可在作品根目录执行 `python3 -B examples/check_v5.py`，该测试使用合成材料，不依赖网络。
+先看 `SKILL.md` 的最短流程。独立验收可在作品根目录执行 `python3 -B examples/check_dictionary.py`，该测试使用合成材料，不依赖网络。
+
+## 从字典行到长表规则
+
+一张表可能只有地点、指标、数值和单位四列。若字典为每种指标各写一行，指标名就应选择不同的换算和检查规则。操作时先查看 `run` 返回的 `draft_metric_binding`，其中 `sources` 记录字典位置，`source_rows_by_metric` 在去重前按原表计数，`unresolved` 是有记录但无规则的标签，`unused` 是在本批数据中没有出现的字典项。工作目录中的 `cleaning_spec.draft.json` 含完整规则和匹配明细。下列为示意字典。
+
+```csv
+metric,target_unit,max_value,decimal_places,qc_violation_policy,invalid_tokens
+T,°C,100,2,nullify_invalid,
+C,mg/L,2000 µg/L,3,nullify_invalid,-888
+```
+
+示例中 C 的上限换算为 2 mg/L。2000 µg/L 写为 2.000，2000.1 µg/L 在舍入前已超限，按字典置空并记录原因。若误把上限单位写成 kg，预检会中止。长表上下界仅支持内置的正比例或正斜率仿射换算。自定义标定请先按工单换到目标单位并记录依据。
+
+仅在所有待追加表共用唯一一组指标、值、单位列，且至少一个标签精确命中字典时自动编译。支持 `metric`、`metric_id`、`metric_code` 或 `指标` 等字典表头，以及结构化的 `metrics` 映射。字段重名、别名、多个值列或多表异构时应检查草案并显式配置。缺少目标单位或同一指标存在不同规则时须先核对原文。若标签仍无法匹配，保留原始记录并在报告中列为异常。检查 `review` 之后按工单确认复合键。汇总条目切勿当作个体记录。
 
 汇总表常同时出现全角字符、兼容单位字形和多种量纲。若把两种指标共用的地点当成完整键，合并时会丢行。若把 0 当成统一的状态，温度换算、原始零与显示舍入就无法区分。
 
@@ -33,6 +47,8 @@ Rule-driven, 50-digit `Decimal`-backed scientific table cleaning, unified table-
 │   ├── quality_reconciler.py                  # 核对交付行数、状态和质量统计
 │   └── self_benchmark.py                      # 本地合成案例回归测试
 ├── examples/
+│   ├── check_dictionary.py                    # 指标字典、跨单位阈值和无法匹配的标签
+│   ├── check_stability.py                     # 负数代码、真负值和舍入边界
 │   ├── check_v5.py                            # 单位转换、零值状态和异常键
 │   ├── minimal_example_input.json
 │   ├── minimal_example_output.md
@@ -141,7 +157,7 @@ python3 -B scripts/data_toolkit.py query-sqlite \
 ## 5. Known Boundaries & Self-Tests
 
 - **Boundaries**: Does not impute missing/invalid values or infer population parameters on aggregate tables; requires explicit `mw_g_per_mol` (with optional `mw_unit`) for molar-to-mass conversions and explicit `ppm_basis` (`"aqueous"` or `"mass"`) for dimensionless `ppm`/`%` cross-basis bridges; custom JSON Schema validator covers Draft-07/2020-12 core keywords (`$ref`, `allOf`/`anyOf`/`oneOf`, `if`/`then`/`else`, `dependentRequired`, `prefixItems`/`items`, `const`/`enum`, numeric/string/array/object bounds) and reports unsupported keywords explicitly; `package_audit.py` performs heuristic secret-pattern scanning.
-- **Run Self-Tests**:
+- **Run Self-Tests** (the complete suite additionally checks PNG rendering and needs matplotlib):
   ```bash
   python3 -B scripts/self_benchmark.py
   python3 -B scripts/package_audit.py

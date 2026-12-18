@@ -671,6 +671,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "total_elapsed_ms": round(elapsed_ms, 2),
         "table_inventory": compact_tables,
         "pending_workorder_decisions_count": len(comp_doc["pending_decisions"]),
+        "draft_metric_binding": draft_spec.get("draft_metric_binding"),
         "supporting_rule_files": comp_doc["supporting_rule_files"],
         "fatal_rule_errors": fatal_rule_errs,
         "fatal_data_errors": fatal_data_errs,

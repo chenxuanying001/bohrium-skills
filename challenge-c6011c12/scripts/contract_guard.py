@@ -169,6 +169,13 @@ def _parse_yaml_scalar(raw_val: str) -> Any:
 
 
 def _fallback_parse_nested_yaml(raw: str) -> dict[str, Any]:
+    if raw.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
     """Dependency-free indentation-aware YAML subset parser for nested dicts and lists."""
     lines: list[tuple[int, str]] = []
     for raw_line in raw.splitlines():

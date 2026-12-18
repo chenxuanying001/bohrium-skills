@@ -991,6 +991,60 @@ def _format_pk_display(pk_tuple: tuple[str, ...]) -> str:
     return json.dumps(list(pk_tuple), ensure_ascii=False)
 
 
+def _bind_long_dictionary(spec, tables, dictionary):
+    """Compile declared metric rows only for unambiguous, homogeneous long tables."""
+    sources = dictionary.get("metric_sources", {})
+    if not sources or not tables:
+        return
+    cols = spec["columns"]
+    headers = {h.casefold() for table in tables for h in table["headers"]}
+    # Never remove a physical field, a mapped field or a declared primary key.
+    refs = {k for k in sources if k in cols and k.casefold() not in headers
+            and not cols[k].get("aliases") and k not in spec["primary_key"]}
+    if not refs:
+        return
+    groups = ({"metric", "metric_id", "metric_code", "indicator", "指标", "指标编码"},
+              {"value", "stored_value", "value_raw", "raw_value", "reported_value", "数值", "测量值", "原值"},
+              {"unit", "stored_unit", "unit_raw", "raw_unit", "value_unit", "单位", "原始单位"})
+    shared = set.intersection(*(set(t["headers"]) for t in tables))
+    matches = [[k for k in shared if k.casefold() in g and k in cols] for g in groups]
+    if any(len(m) != 1 for m in matches):
+        return
+    key, val, unit = [m[0] for m in matches]
+    counts = {}
+    for table in tables:
+        for row in table["rows"]:
+            label = str(row["cells"].get(key, "")).strip()
+            counts[label] = counts.get(label, 0) + 1
+    if not refs.intersection(counts):
+        return
+    audit = spec["draft_metric_binding"] = dict(selector=key, value=val, unit=unit,
+        source_rows_by_metric=counts, sources={k:sources[k] for k in sorted(refs)},
+        unresolved=sorted(set(counts)-refs), unused=sorted(refs-set(counts)), review=[])
+    rules = {}
+    for label in sorted(refs):
+        rule = copy.deepcopy(cols[label])
+        for ignored in ("name","type","aliases","is_primary_key"):
+            rule.pop(ignored, None)
+        if "target_unit" not in rule:
+            audit["review"].append(f"{label}: specify a target unit before preflight")
+        if len(sources[label]) > 1:
+            snapshots = [r["normalized_value"] for r in dictionary["instruction_resolutions"]
+                         if r["target"] == "field."+label]
+            if any(s != snapshots[-1] for s in snapshots):
+                audit["review"].append(f"{label}: reconcile the dictionary entries before preflight")
+                rule.pop("target_unit", None)
+        rule["rule_source"] = sources[label]
+        rules[label] = rule
+    for label in refs:
+        del cols[label]
+    for name in (key, unit):
+        cols[name]["type"] = "string"
+    cols[val].update(type="numeric", metric_by=key, unit_column=unit, metric_rules=rules)
+    if key not in spec["primary_key"]:
+        audit["review"].append(f"Check whether {key} is part of the deduplication key.")
+
+
 def build_auto_cleaning_spec(ingest_bundle: dict[str, Any]) -> dict[str, Any]:
     """Synthesize a normalized draft cleaning_spec WITHOUT silently excluding candidate lookup tables."""
     dict_info = ingest_bundle.get("dictionary_and_workorder", {})
@@ -1219,6 +1273,7 @@ def build_auto_cleaning_spec(ingest_bundle: dict[str, Any]) -> dict[str, Any]:
         "cross_column_rules": list(wo.get("cross_column_rules") or []) if isinstance(wo.get("cross_column_rules"), list) else [],
         "columns": canonical_columns,
     }
+    _bind_long_dictionary(spec_out, append_tables, dict_info)
     return spec_out
 
 
@@ -1462,11 +1517,34 @@ def compile_and_validate_cleaning_spec(
                         normalized.add(norm)
                     unsupported = set(item) - {"target_unit","source_unit","min_value","max_value","min_inclusive","max_inclusive",
                         "lod","loq","uloq","lod_unit","loq_unit","uloq_unit","decimal_places","missing_tokens","invalid_tokens",
-                        "not_detected_tokens","qc_violation_policy","disable_negative_sentinels","rule_source","mw_g_per_mol","mw_unit","ppm_basis"}
+                        "not_detected_tokens","qc_violation_policy","disable_negative_sentinels","rule_source","mw_g_per_mol","mw_unit","ppm_basis",
+                        "min_unit","max_unit","number_locale"}
                     if unsupported:
                         errors.append(f"{path}: unsupported keys {sorted(unsupported)}")
                     if not isinstance(item.get("target_unit"),str) or not item["target_unit"].strip():
                         errors.append(f"{path}: declare target_unit")
+                        continue
+                    if item.get("number_locale","auto") not in ("auto","standard","eu"):
+                        errors.append(f"{path}: invalid number_locale")
+                    for vk, uk in (("min_value","min_unit"),("max_value","max_unit")):
+                        if uk not in item:
+                            continue
+                        try:
+                            value = Decimal(str(item[vk]))
+                            origin = canonicalize_unit(item[uk])
+                            target = canonicalize_unit(item["target_unit"])
+                            if not (origin and target and value.is_finite()):
+                                raise ValueError
+                            if origin != target:
+                                result = convert_unit_decimal(value,origin,target,
+                                    mw_g_per_mol=item.get("mw_g_per_mol"),mw_unit=item.get("mw_unit"),
+                                    ppm_basis=item.get("ppm_basis"),allow_aqueous_ppm=spec["allow_aqueous_ppm"])
+                                if not result["ok"] or result["scale"] <= 0:
+                                    raise ValueError
+                                item[vk] = str(result["value"])
+                                item[uk] = item["target_unit"]
+                        except (KeyError, ValueError, InvalidOperation, TypeError, AttributeError):
+                            errors.append(f"{path}: cannot convert {vk} ({item.get(uk)!r}) to target unit")
                     if "decimal_places" in item and (type(item["decimal_places"]) is not int or not 0 <= item["decimal_places"] <= 30):
                         errors.append(f"{path}: decimal_places must be an integer 0–30")
                     if item.get("qc_violation_policy","flag_retain") not in ALLOWED_POLICY_ENUMS["qc_violation_policy"]:

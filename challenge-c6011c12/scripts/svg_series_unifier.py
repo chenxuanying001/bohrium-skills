@@ -1094,8 +1094,23 @@ def unify_raster_panel_svg(
             fill_hex = normalize_hex_color(tfz.get("fill")) or pal["canvas_bg"]
             fr, fg, fb = hex_to_rgb(fill_hex)
             if zw > 0 and zh > 0:
-                draw_im.rectangle([zx, zy, min(rgba.width - 1, zx + zw), min(rgba.height - 1, zy + zh)], fill=(fr, fg, fb, 255))
+                draw_im.rectangle([zx, zy, min(rgba.width - 1, zx + zw - 1), min(rgba.height - 1, zy + zh - 1)], fill=(fr, fg, fb, 255))
                 cleared_any = True
+
+    # Work in source pixel coordinates. Pasting last keeps scientific data exact at mask boundaries.
+    locked = []
+    if fig_plan.get("protected_regions"):
+        with Image.open(source_raster_path) as original:
+            src = original.convert("RGBA")
+        if src.size != rgba.size:
+            raise ValueError("Registered scientific regions require the source pixel dimensions.")
+        for region in fig_plan["protected_regions"]:
+            x, y = [round(float(region.get(key, 0))) for key in ("x","y")]
+            w, h = [round(float(region.get(key, region.get(key[0], 0)))) for key in ("width","height")]
+            if x < 0 or y < 0 or w <= 0 or h <= 0 or x+w > src.width or y+h > src.height:
+                raise ValueError(f"Protected area outside the image frame: {region}")
+            locked.append((x, y, x+w, y+h))
+            rgba.paste(src.crop(locked[-1]), (x, y))
 
     buf = io.BytesIO()
     rgba.save(buf, format="PNG")
@@ -1111,19 +1126,56 @@ def unify_raster_panel_svg(
     placement_slots: list[dict[str, Any]] = list((approved_candidate or {}).get("placement_slots") or fig_plan.get("placement_slots") or [])
     overlay_labels: list[dict[str, Any]] = list(fig_plan.get("overlay_labels") or [])
 
-    # Non-overlapping caption lines ONLY for explicitly declared captions/preserve_labels not already placed via `overlay_labels`
-    overlay_text_strs = {str(ol.get("text") or "").strip() for ol in overlay_labels}
-    caption_lines = [
-        str(lbl).strip()
-        for lbl in (fig_plan.get("preserve_labels") or [])
-        if str(lbl).strip() and str(lbl).strip() != title_text and str(lbl).strip() not in overlay_text_strs
-    ]
-    line_step = float(typo["node_label_size"]) + 7.0
+    from collections import Counter
+    def overlaps(rect, boxes):
+        return any(rect[0] < b[2] and b[0] < rect[2] and rect[1] < b[3] and b[1] < rect[3] for b in boxes)
+    reserved = list(locked)
+    for slot in placement_slots:
+        x, y = float(slot.get("x", 0)), float(slot.get("y", 0))
+        w = float(slot.get("width", slot.get("w", geom["icon_box_size"])))
+        h = float(slot.get("height", slot.get("h", w)))
+        box = (x, y, x+w, y+h)
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x+w > img_w or y+h > img_h or overlaps(box, locked):
+            raise ValueError(f"Move this icon inside the image and away from protected data: {slot}")
+        reserved.append(box)
+    caption_lines = []
+    displayed = Counter([title_text])
+    placed_labels = []
+    fs = float(typo["node_label_size"])
+    for ol in overlay_labels:
+        txt = str(ol.get("text") or "").strip()
+        if not txt:
+            continue
+        displayed[txt] += 1
+        x, y = float(ol.get("x", img_w/2)), float(ol.get("y", img_h-10))
+        span = measure_text_px(txt, fs, bold=True)*1.08
+        left = x - span*{"middle":0.5,"end":1,"start":0}.get(ol.get("anchor"),0.5)
+        box = (left, y-fs, left+span, y+fs*0.28)
+        inside = any(float(z.get("x",0)) <= box[0] and float(z.get("y",0)) <= box[1]
+                     and float(z.get("x",0))+float(z.get("width",z.get("w",0))) >= box[2]
+                     and float(z.get("y",0))+float(z.get("height",z.get("h",0))) >= box[3] for z in tf_zones)
+        if ((inside or ol.get("verified_text_free")) and box[0]>=0 and box[1]>=0
+                and box[2]<=img_w and box[3]<=img_h and not overlaps(box,reserved)):
+            placed_labels.append(ol)
+            reserved.append(box)
+        else:
+            caption_lines.append(txt)
+    overlay_labels = placed_labels
+    for lbl in fig_plan.get("preserve_labels") or []:
+        txt = str(lbl).strip()
+        if displayed[txt]:
+            displayed[txt] -= 1
+        elif txt:
+            caption_lines.append(txt)
+    line_step = fs * 1.35 + 6
     caption_h = (len(caption_lines) * line_step + 10.0) if caption_lines else 0.0
-    header_h = 34.0 if title_text else 0.0
+    title_size = float(typo["title_size"])
+    header_h = max(34.0, title_size*1.5 + 10) if title_text else 0.0
+    text_span = max([measure_text_px(title_text,title_size,True)] + [measure_text_px(s,fs,True) for s in caption_lines])
+    pad_x = max(pad, pad + (text_span*1.10-img_w)/2)
 
     ori = fig_plan.get("layout_orientation") or style_cfg["layout_rules"]["default_orientation"]
-    canvas_w = float(img_w) + pad * 2.0
+    canvas_w = float(img_w) + pad_x * 2.0
     canvas_h = float(img_h) + pad * 2.0 + header_h + caption_h
 
     # Place canonical assets ONLY at explicit `placement_slots` (NEVER fake tray icons!)
@@ -1168,7 +1220,7 @@ def unify_raster_panel_svg(
             {
                 "class": "sci-figure-title",
                 "x": f"{pad:g}",
-                "y": f"{pad + 14.0:g}",
+                "y": f"{pad + title_size:g}",
                 "font-family": typo["font_family"],
                 "font-size": f"{typo['title_size']:g}",
                 "font-weight": str(typo["title_weight"]),
@@ -1179,6 +1231,7 @@ def unify_raster_panel_svg(
         t_el.text = title_text
 
     panel_y = pad + header_h
+    pad = pad_x
     # Outer container is `sci-raster-frame` + `sci-stage-container`, NOT a fake 1-node `sci-node`!
     frame_g = ET.SubElement(
         root,
@@ -1308,7 +1361,7 @@ def unify_raster_panel_svg(
 
     # Non-overlapping stacked caption lines below the raster image!
     for c_idx, ml in enumerate(caption_lines):
-        cy = panel_y + img_h + 16.0 + c_idx * line_step
+        cy = panel_y + img_h + fs + 6 + c_idx * line_step
         at = ET.SubElement(
             frame_g,
             f"{{{SVG_NS}}}text",
@@ -3259,7 +3312,8 @@ def execute_series_build(
     atomic_write_json(wdir / "build_summary.json", summary)
     atomic_write_json(wdir / "asset_stage_mapping.json", asset_stage_mapping)
     atomic_write_json(wdir / "style_config.json", style_cfg)
-    atomic_write_json(wdir / "asset_catalog_full.json", asset_catalog)
+    # Keep the original inputs immutable for another build, including when an edit is rejected.
+    atomic_write_json(wdir / "asset_catalog_built.json", asset_catalog)
     atomic_write_json(
         wdir / "image_gen_plan.json",
         compile_image_gen_plan(figures, style_cfg, asset_catalog, res_manifest, frozen_evidence=frozen_ev),

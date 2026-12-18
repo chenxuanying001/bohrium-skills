@@ -617,7 +617,7 @@ def _resolve_input_path(raw_path: str | Path | None, base_dirs: list[Path], res_
 
 def _load_structured_config_file(path: Path) -> dict[str, Any]:
     raw = path.read_text(encoding="utf-8", errors="replace")
-    if path.suffix.lower() == ".json":
+    if path.suffix.lower() == ".json" or raw.lstrip().startswith("{"):
         obj = json.loads(raw)
         return obj if isinstance(obj, dict) else {}
     try:
@@ -1341,9 +1341,14 @@ def resolve_asset_for_object(
         if exp in catalog:
             return exp
         slug_exp = slugify_id(exp)
-        for k, entry in catalog.items():
-            if slugify_id(k) == slug_exp or exp in entry.get("aliases", []):
-                return k
+        hits = [k for k, entry in catalog.items()
+                if slugify_id(k) == slug_exp or exp in entry.get("aliases", [])]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            if diagnostics is not None:
+                diagnostics.append(f"Ambiguous asset alias {exp!r}. Use an exact ID from {hits}.")
+            return exp
         if stage_bindings and exp.lower() in stage_bindings and stage_bindings[exp.lower()] in catalog:
             return stage_bindings[exp.lower()]
         if inherited_bindings and exp.lower() in inherited_bindings and inherited_bindings[exp.lower()] in catalog:
@@ -2194,6 +2199,7 @@ def discover_and_extract(
                             "object_type": str(ov.get("object_type") or ok),
                             "asset_id": aid,
                             "required_count": int(ov.get("count", ov.get("required_count", 1))),
+                            "node_id": ov.get("node_id"),
                             "scientific_meaning": str(ov.get("scientific_meaning") or ov.get("meaning") or ""),
                             "scope": str(ov.get("scope") or ("stage_override" if ok.lower() in st_bind else "series")),
                         }
@@ -3136,10 +3142,17 @@ def validate_and_patch_plan(
                 errors.append({"pointer": f"{ptr}/required_assets/{r_i}/asset_id", "code": "unknown_asset_id", "detail": f"Unknown asset_id '{aid}'."})
             if nodes:
                 otype_l = str(ra.get("object_type") or "").lower()
-                matching_nodes = [
-                    n for n in nodes
-                    if str(n.get("object_type") or "").lower() == otype_l or str(n.get("asset_id") or "") == aid
-                ]
+                if ra.get("node_id") is not None:
+                    matching_nodes = [n for n in nodes if str(n["id"]) == str(ra["node_id"])]
+                    if not matching_nodes:
+                        errors.append({"pointer": f"{ptr}/required_assets/{r_i}/node_id",
+                                       "code": "unknown_target_node", "detail": str(ra["node_id"])})
+                    matching_nodes = [n for n in matching_nodes if n.get("asset_id") == aid]
+                else:
+                    matching_nodes = [n for n in nodes if n.get("asset_id") == aid and
+                                      str(n.get("object_type") or "").lower() == otype_l]
+                    if not matching_nodes:
+                        matching_nodes = [n for n in nodes if n.get("asset_id") == aid]
                 if matching_nodes and all(n.get("explicit_count") for n in matching_nodes):
                     explicit_sum = sum(int(n.get("asset_count", 0)) for n in matching_nodes)
                     if explicit_sum != rcnt:

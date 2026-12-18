@@ -69,6 +69,9 @@ python3 /skills/weekly-skill/scripts/series_toolkit.py build \
 ### Local Self-Check & Compliance Audit
 
 ```bash
+python3 -B examples/check_reuse.py
+python3 -B examples/check_stability.py
+# Full suite also starts a temporary local test server for the HTTP adapter.
 python3 -B scripts/self_benchmark.py
 python3 -B scripts/package_audit.py .
 ```
@@ -106,3 +109,9 @@ python3 -B scripts/package_audit.py .
 构建后按 `panel_review.json` 的顺序核对每张图的对象编号、标签、素材数、SVG 和 PNG。核查文字、单位、图标与边的方向时，先看全系列缩略图，再放大被替换或新增的局部。若 `build_pair_check.errors` 提示预览来自另一张图，重新构建该系列并确认映射。`--contract-only` 会重新验证文件，不能修正已发生变化的图稿。
 
 运行 `python3 -B examples/check_stability.py` 验证三张同尺寸合成图。旧程序在两幅预览互换、图稿整体全透明时均通过。新版重新打开每张 PNG 检查实际 RGBA 像素，两个错误均被发现，像素内容未变的重新压缩可以通过。还检查了样式文件丢失必需字段，以及恢复正确版本后重新核验。此项检测的是构建后的文件一致性，原图含义与模型绘制质量仍需看图。
+
+## 跨图复用与保护区
+
+建议使用 Python 3.10 以上、Pillow、PyMuPDF 和 PyYAML。仅有 Pillow 时，渐变和裁剪可能失真。若只有纯文本配置，可直接使用 JSON。复用时将完整的映射与样式随图稿一起移动，并用 `existing_asset_mapping` 指向映射。配置中内嵌母版，`image_sha256` 校验图像字节，`definition_sha256` 校验标准化后的 SVG 结构。再次构建从原始目录读取，只导入当次接受的候选或明确提供的续作素材。
+
+运行 `python3 -B examples/check_reuse.py` 可在临时目录复现母版、保护区和标签测试。查看其中的 `case` 和 `panel` 了解参数。测试使用自制图标，不调用远程服务。真实运行按 SKILL.md 的 prepare-images 步骤准备参考附件并核对工具结果。

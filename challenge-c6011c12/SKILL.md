@@ -41,6 +41,8 @@ python3 -B "$T" prepare-images --plan "$W/series_plan.json"
 
 检查每条计划错误和 `compiled_image_jobs.json`。prepare-images 只生成参考附件与提示词。对每条需要的任务使用环境明确提供的图像模型，传入目标图、参考图、精确素材与遮罩。多张图使用统一色板、线宽、字体、图标和留白。禁止猜测服务地址或自行寻找凭证。
 
+以清单实际返回的 `job_id` 为准，保留中文原名、化学符号大小写和节点编号。请勿自行缩写任务 ID。每个母版先看一张代表图，检查尺寸、边缘、底色、形状与科学含义，再将同一母版用于全部关联节点。位图中的框以原图像素计，右边界和下边界不包含在框内。保留原尺寸，保护区和精确图标占位不得交叉。文字若放不下会移至图下，核实对应关系，必要时重新规划留白。
+
 - 原生工具可用时实际调用模型，逐一核对保护区、数量与文字。将结果路径记录在 `/app/work/native_image_candidates.json`，形式为 `{"candidates":[{"job_id":"实际任务ID","image_path":"真实图片路径","tool":"实际工具名"}]}`。构建时自动读取。
 - 环境明确声明了可用的模型 CLI 或 HTTP 适配器时，在下方 build 命令后加 `--invoke-image-tool`。
 - 若任务列表为空，检查是否应选取可复用角色母版或待编辑位图。工具确实不可用时，保留可交付的矢量和素材，标明未完成的步骤，不能把原图或模拟结果声称为模型输出。
@@ -52,6 +54,8 @@ python3 -B "$T" build --plan "$W/series_plan.json" --case "$C" --output "$O" --w
 ```
 
 核对 `image_gen_summary`、`image_gen_consumed` 和实际产物，检查 `contact_sheet.png` 与各图原尺寸预览。逐一比较素材种类与数量、文字和单位、箭头、科学图层、风格、增补图顺序和长标签边界。用 `audit_report.json` 定位偏差，修正方案后再次构建，不能用改报告掩盖问题。
+
+若有模型任务未通过，请读取 `image_gen_results.json` 对应任务的 `attempts` 与 `rejection_reasons`，仅重做出错的图，保留其他已核对的候选条目。若母版需要跨目录复用，请携带交付的完整 `asset_stage_mapping` 和样式文件。母版的图像字节嵌入映射内，不需依赖原工作目录。
 
 构建后按 `panel_review.json` 的顺序核对每张图的对象编号、标签、素材数、SVG 和 PNG。核查文字、单位、图标与边的方向时，先看全系列缩略图，再放大被替换或新增的局部。若 `build_pair_check.errors` 提示预览来自另一张图，重新构建该系列并确认映射。`--contract-only` 会重新验证文件，不能修正已发生变化的图稿。
 
