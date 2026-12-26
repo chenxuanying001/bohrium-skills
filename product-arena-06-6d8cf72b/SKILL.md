@@ -35,6 +35,12 @@ python -B "$S/notes.py" outline "$W"
 3. 按研究问题 question、数据 data、方法 method、结果 result、结论 conclusion、局限 limitation 逐篇检查。无法核实的条目单独说明 paper、reason、检查范围与 status。状态可用 not_reported、unreadable、conflict、uncertain，不给无证据条目填数值。用 aliases、tags 统一可核对的同义词。
 4. 用 `notes.py query` 查一个关键术语并复核锚点。检查 `field_status.csv`，区分有依据、未决、兼有和缺失。按 `cards.json` 的 withheld 修正重名和跨篇引用。对照 `evidence.csv` 看原句，再读比较表的适用条件。
 
+### 定量卡片与检索
+
+用原文数字和单位写 text，数值另填 value。可分别填 population、time、comparator、denominator 限定比较对象。同篇同指标、条件和单位下核对数值，保留原始精度。若出现 `conflicting_cards`，按所列卡片 ID 对读原段，确认分母、时间点和组别后再决定能否合并。使用 `python -B "$S/notes.py" query "$O/cards.json" para1` 查段落，把 para1 换成实际段落号，也可查来源 ID 或 DOI，注意跨论文同名段落。
+
+在作品根目录运行 `python -B examples/check_final.py` 可复跑本项合成回归。
+
 ## 生成并核对
 
 读取本包 `examples/plan.json` 学习接口，清除示例内容，用本案真实材料写 `/app/work/plan.json`。最小样例和常见异常见 `README.md` 与 `references/guide.md`。先完成有证据的核心部分，长任务分批保存。预留最后几轮核对题目和交付物。

@@ -57,3 +57,11 @@ python -B "$S/folio.py" check "$C" "$O/result.json"
 
 
 如须保留生成后的手工修改，先核对文件指纹和相关附件，再按 README.md 的 `--reviewed` 步骤记录改动。
+
+## 成稿前核对方向和研究进展
+
+把引文紧贴比较分句。若 audit.json 标出 verify_effect_direction，逐项核对指标含义、参照组顺序及否定词。若标出 verify_completion_against_plan，请作者提供已完成的实验记录，缺少结果时保留“拟验证”的表述。两个提示仅检查常见中英文词形，不能据此判定因果或论文真伪。
+
+并列来源用 [@A; @B]。LaTeX 模式将相邻键合并为 \cite{A,B}，默认视标题、正文为纯文本并转义特殊符号。正文确为作者核过的 TeX 片段时才设 raw_latex 为 true，需自行检查公式及宏依赖，不执行来源中的命令。
+
+从技能根目录执行 `python -B examples/check_final.py` 可离线复核，数据仅用于自检。

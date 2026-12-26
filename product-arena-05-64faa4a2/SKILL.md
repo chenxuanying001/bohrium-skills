@@ -56,3 +56,11 @@ python -B "$S/folio.py" check "$C" "$O/result.json"
 
 
 如须保留生成后的手工修改，先核对文件指纹和相关附件，再按 README.md 的 `--reviewed` 步骤记录改动。
+
+## 复查样本归属与对照设计
+
+对每个实验用 scope 指定运行标识。多个运行的参数同段出现时先按运行拆段。controls 的 fixed 和 varied 可用列表标明条件，核对同一因素是否同时被列作固定和改变。
+
+用 splits 中的 refs 指向含原始 ID 清单的段落，ids 按组列出样本。支持 Train IDs、Test IDs、Validation IDs 等显式英文标签，以句号或分号隔开各集合，标识用字母数字、下划线或短横线。查看 lineage.json 对应划分的 id_check.sample.source_membership_mismatch，按原清单逐项核对。缺少清单或标签含糊时，向作者索要版本和原始划分记录，不能凭交集为空断言分组正确。
+
+从技能根目录执行 `python -B examples/check_final.py` 可离线复核，数据仅用于自检。

@@ -7,6 +7,37 @@ from collections import Counter
 from locators import bind
 from evidence_scope import Scope, paired_measure
 
+from decimal import Decimal, InvalidOperation
+
+
+def magnitude(value):
+    # Compare exact decimals without changing the precision printed in quotations.
+    raw=norm(str(value)).replace("−","-")
+    if re.fullmatch(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+-]?\d+)?[%‰]?",raw):
+        try:
+            return Decimal(raw.rstrip("%‰"))
+        except InvalidOperation:
+            pass
+    return raw
+
+
+def contains_value(value,text,unit):
+    target=magnitude(value)
+    raw=norm(str(value))
+    if isinstance(target,Decimal):
+        symbol=raw[-1] if raw[-1:] in ("%","‰") else ""
+        if symbol and unit and symbol!=unit:
+            return False
+        pattern=r"(?<![A-Za-z0-9_.])[+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+-]?\d+)?(?!\d|\.\d)\s*([%‰]?)"
+        for match in re.finditer(pattern,str(text)):
+            if symbol and match[1]!=symbol or match[1] and unit and match[1]!=unit:
+                continue
+            if magnitude(match[0].rstrip("%‰").strip())==target:
+                return True
+        return False
+    return bool(target) and target in norm(str(text)).replace("−","-")
+
+
 FIELDS="question data method result conclusion limitation".split()
 UNRESOLVED={"not_reported","unreadable","conflict","uncertain"}
 HEADING=r"^(?:#{1,6}\s+.+|(?:\d+(?:\.\d+)*[.)、]?|[一二三四五六七八九十]+、)\s+\S.{0,95}|(?:abstract|introduction|background|related work|materials and methods|methods?|experiments?|datasets?|results?(?: and discussion)?|discussion|limitations?|conclusions?|references|appendix|摘要|引言|研究背景|方法|材料与方法|结果|讨论|结论|局限性|参考文献)\s*[:：]?)$"
@@ -159,7 +190,7 @@ def build(a):
                 a.issue(ident,"check_conditions",None,"review")
             paired_measure(a,ident,x,pins)
         if x.get("metric") and x.get("value") is not None:
-            if str(x["value"]) not in str(x.get("text","")):
+            if not contains_value(x["value"],x.get("text",""),norm(str(x.get("unit","")))):
                 a.issue(ident,"value_not_in_note")
         errors=[e["code"] for e in a.issues[start:] if e["level"]=="error"]
         if errors:
@@ -178,7 +209,10 @@ def build(a):
         rows.append(row)
         groups[(paper,key(x["text"]),f,key(x.get("conditions","")))].append(ident)
         if not missing and x.get("metric") and x.get("value") is not None:
-            facts[(paper,key(x["metric"]),key(x.get("conditions","")),norm(x.get("unit","")))].append((ident,x["value"]))
+            scope=tuple(norm(str(x.get(k,""))) for k in ("population","time","comparator","denominator"))
+            raw=norm(str(x["value"]))
+            unit=norm(x.get("unit","")) or (raw[-1:] if raw[-1:] in ("%","‰") else "")
+            facts[(paper,norm(x["metric"]),norm(x.get("conditions","")),unit,*scope)].append((ident,x["value"]))
     if not rows:
         a.issue("cards","no_cards")
     for paper in papers:
@@ -190,15 +224,18 @@ def build(a):
     for members in groups.values():
         if len(members)>1:
             a.issue(members,"possible_duplicate",None,"review")
-    conflict_ids=set()
+    conflict_ids={}
     for k,v in facts.items():
-        if len({str(x[1]) for x in v})>1:
+        if len({magnitude(x[1]) for x in v})>1:
             a.issue(k,"conflicting_values",v,"review")
-            conflict_ids.update(x[0] for x in v)
+            for i,value in v:
+                conflict_ids[i]=sorted(other for other,y in v if magnitude(y)!=magnitude(value))
     rows.sort(key=lambda x:(papers.index(x["paper"]),x["position"]))
     cardmap={r["id"]:r for r in rows}
     for row in rows:
+        row.pop("conflicting_cards",None)
         if row["id"] in conflict_ids:
+            row["conflicting_cards"]=conflict_ids[row["id"]]
             row["status"]="conflict"
             row.setdefault("reason","Multiple values at matching stated conditions. Verify scope and denominator.")
         links=[]
@@ -223,6 +260,8 @@ def build(a):
         text.append(f"- **{row['field']} · {row['id']} · {status}** {row['text']} {row.get('conditions','')} [{refs}]")
         if row.get("reason"):
             text.append("  - "+row["reason"])
+        if row.get("conflicting_cards"):
+            text.append("  - Conflicting observations · "+", ".join(row["conflicting_cards"]))
         if row["links"]:
             text.append("  - Related cards · "+", ".join(row["links"]))
         for ev in row["anchors"]:
@@ -279,7 +318,8 @@ def query(path,term):
         # Exclude JSON keys, SHA digests and other incidental metadata.
         fields=[card.get(k,"") for k in ("id","text","field","conditions","metric","unit","paper","reason","status")]
         fields+=card.get("tags",[])+card.get("path",[])+[r["quote"] for r in card["anchors"]]
-        if any(contains(t,s) for s in fields for t in terms):
+        identifiers={str(r[k]) for r in card["anchors"] for k in ("source_id","paragraph_id","doi","id") if k in r}
+        if term in identifiers or any(contains(t,s) for s in fields for t in terms):
             print(json.dumps(card,ensure_ascii=False))
 
 

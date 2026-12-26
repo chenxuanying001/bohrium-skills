@@ -35,6 +35,12 @@ python -B "$S/graph.py" catalog "$W"
 3. `edges` 填 source、relation、target、condition、basis、refs。support 选 direct、secondary、inference、hypothesis。polarity 选 positive、negative、null、uncertain。区分指标、单位、人群、时间和基线，保留冲突与转述。
 4. `queries` 首先填案例原问题。无指定问题时可用至少三个独立检索核对图谱。按 source_id、paragraph_id、relation、condition、support 或方向检索，检查每条路径原句。脚本可能补充独立查询，逐条确认其科学意义。`supplementary_graph_check` 不能代替案例点名的问题。`suggest_queries: false` 可禁用补充。复读 `query_review.csv` 与 `queries.json`，对歧义与无结果说明边界。
 
+### 按路径复核查询
+
+在 `query_review.csv` 中先按 query、path_index 分组，再按 hop 顺序读 walk_from、walk_to。反向检索沿目标走向来源，原始 source、target 始终保持文献关系方向。多条路径可以重复显示同一条公共边。按文件、论文或段落筛选时，`queries.json` 中每条边只带命中的证据。若 `partial_evidence` 为真，用 edge_id 回到 `graph.json` 的完整引文组核对表头和上下文，不能单凭筛选片段断言关系成立。
+
+在作品根目录运行 `python -B examples/check_final.py` 可复跑本项合成回归。
+
 ## 生成并核对
 
 读取本包 `examples/plan.json` 学习接口，清除示例内容，用本案真实材料写 `/app/work/plan.json`。最小样例和常见异常见 `README.md` 与 `references/guide.md`。先完成有证据的核心部分，长任务分批保存。预留最后几轮核对题目和交付物。

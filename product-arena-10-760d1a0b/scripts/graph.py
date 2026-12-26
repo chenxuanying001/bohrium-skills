@@ -105,6 +105,16 @@ def paths(graph,q):
             return {"state":"ambiguous_or_unknown","options":options}
         end=options[0]
     chosen=sorted((e for e in edges if selected_edge(e,q)),key=lambda e:e["id"])
+    # Project both anchors and replayable references, leaving the canonical graph intact.
+    selectors={k:q[k] for k in ("file","source_id","paragraph_id") if k in q}
+    if selectors:
+        projected=[]
+        for edge in chosen:
+            hits=[p for p in edge["anchors"] if all(p.get(k)==v for k,v in selectors.items())]
+            refs=[{k:p[k] for k in ("id","quote","start")} for p in hits]
+            projected.append({**edge,"anchors":hits,"refs":refs,"source_ids":selector_ids(hits),
+                              "all_anchor_count":len(edge["anchors"]),"partial_evidence":len(hits)<len(edge["anchors"])})
+        chosen=projected
     if start is None:
         return {"state":"filtered","edges":[e for e in chosen if not end or e["target"]==end]}
     adj=defaultdict(list)

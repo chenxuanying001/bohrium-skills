@@ -225,6 +225,60 @@ def checkpair(a,unit,before,after,terms,counts,matches):
         a.issue(unit,"unfilled_marker")
     return evidence
 
+DEGREE={"all":r"\b(?:all|every|each)\b|全部|所有|每个",
+        "some":r"\b(?:some|several)\b|部分|一些",
+        "most":r"\b(?:most|majority)\b|大多数|多数",
+        "few":r"\b(?:few|minority)\b|少数",
+        "required":r"\b(?:shall|must|required)\b|必须",
+        "recommended":r"\b(?:should|recommended)\b|建议|应当"}
+RELATION=re.compile(r"\b(inhibit|activate|predict|suppress|block|stimulate|induce|increase|reduce|cause|exceed)(?:s|d|ed)?\b|抑制|激活|刺激|高于|低于|诱导|阻断|导致",re.I)
+
+def claim_scope(a,unit,before,after,term_map):
+    """Keep the connection between one named subject and its observations."""
+    anchors=[t for t in term_map if len(t["source_spans"])==len(t["candidate_target_spans"])==t["demand_for_target"]==1]
+    def read(text,key):
+        plain=prose(text)
+        extent={}
+        # Conjunctions in math, citations and protected terms cannot split a claim.
+        named=sorted((t[key][0],t["term"]) for t in anchors)
+        cuts=[(0,0)]+[m.span() for m in re.finditer(r"\b(?:and|but|whereas|while)\b|[;；。！？]|并且|而且",plain,re.I)
+                         if not any(l<=m.start()<r for (l,r),_ in named)]+[(len(text),len(text))]
+        roles=[]
+        for (_,l),(r,_) in zip(cuts,cuts[1:]):
+            participants=[(span,name) for span,name in named if l<=span[0] and span[1]<=r]
+            if len(participants)==1:
+                facts={k:sorted(v) for k,v in protected(text[l:r]).items() if v}
+                for name,rx in {**RISK,**DEGREE}.items():
+                    count=len(re.findall(rx,plain[l:r],re.I))
+                    if count:
+                        facts[name]=count
+                extent[participants[0][1]]={"span":[l,r],"facts":facts}
+            if len(participants)==2:
+                ((_,start),subject),((end,_),obj)=participants
+                bridge=plain[start:end]
+                verbs=list(RELATION.finditer(bridge))
+                if len(verbs)!=1 or re.search(r"[,，:：]",bridge):
+                    continue
+                verb=verbs[0]
+                if re.search(r"\bby\s*$",bridge[verb.end():],re.I) or "被" in bridge[:verb.start()]:
+                    subject,obj=obj,subject
+                roles.append({"agent":subject,"verb":(verb[1] or verb[0]).lower(),"object":obj,"span":[start,end]})
+        degrees={k:[list(m.span()) for m in re.finditer(rx,plain,re.I)] for k,rx in DEGREE.items()}
+        return {"clauses":extent,"roles":roles,"scope_words":{k:v for k,v in degrees.items() if v}}
+    x=read(before,"source_spans")
+    y=read(after,"candidate_target_spans")
+    for term in sorted(x["clauses"].keys() & y["clauses"].keys()):
+        left,right=x["clauses"][term],y["clauses"][term]
+        if left["facts"]!=right["facts"] and len(x["clauses"])>1 and len(y["clauses"])>1:
+            a.issue(unit,"review_predicate_scope",{"term":term,"from":left,"to":right},"review")
+    def triples(z):
+        return sorted((r["agent"],r["verb"],r["object"]) for r in z["roles"])
+    if triples(x)!=triples(y):
+        a.issue(unit,"review_claim_roles",{"from":x["roles"],"to":y["roles"]},"review")
+    if {k:len(v) for k,v in x["scope_words"].items()}!={k:len(v) for k,v in y["scope_words"].items()}:
+        a.issue(unit,"review_scope_words",{"from":x["scope_words"],"to":y["scope_words"]},"review")
+    return {"before":x,"after":y}
+
 def patches(old,new):
     return [{"op":op,"before":[i,j],"after":[p,q],"removed":old[i:j],"inserted":new[p:q]}
             for op,i,j,p,q in difflib.SequenceMatcher(None,old,new,autojunk=False).get_opcodes() if op!="equal"]
@@ -328,6 +382,7 @@ def build(a,translation):
             row["reverted"]=r["reverted"]
         if row["uncertainty"]:
             a.issue(i,"author_review",row["uncertainty"],"review")
+        row["claim_scope"]=claim_scope(a,i,before,after,term_map)
         aligned.append(row)
         if translation:
             body.append(f"### {i} · {evidence['file']} {evidence['loc']}\n\n{before.strip()}\n\n{after.strip()}\n\n> {reason or r.get('verbatim_reason','')} {row['uncertainty'] or ''}")

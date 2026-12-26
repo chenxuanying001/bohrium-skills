@@ -35,6 +35,12 @@ python -B "$S/nanopub.py" candidates "$W"
 3. polarity 用 positive、negative 或 null。modality 用 observed、proposed、possible、uncertain 或 reported。support 区分 direct、indirect、reported 与 inference。confidence 取 low、medium 或 high，basis 写判断理由。未观察到差异不能写成证明等效。
 4. 检查 withheld，回读 `selectors.csv`、条件切片与原始整段。自动缩短证据仅适用于有唯一条件原词的简单比较，保留跨句限定。环境有 RDFLib 7 时执行 `python -B "$S/readback.py" "$O"` 核对四图。
 
+### 跨段比较与否定
+
+同篇给出多处独立比较时，优先为每条断言单独选句。确需共用候选引文时，每处只取一条完整比较，并用 `condition_mention` 标注能唯一识别该组的原词。复查 `audit.json` 里 `bind_comparison_to_condition` 的候选与选中范围。保留必要表头、例外与跨句条件，出现 `check_comparison_scope` 时人工缩小范围。`negated_comparison` 表示原文明确否定了该方向，须核对极性，不能直接推成另一方向。
+
+在作品根目录运行 `python -B examples/check_final.py` 可复跑本项合成回归。
+
 ## 生成并核对
 
 读取本包 `examples/plan.json` 学习接口，清除示例内容，用本案真实材料写 `/app/work/plan.json`。最小样例和常见异常见 `README.md` 与 `references/guide.md`。先完成有证据的核心部分，长任务分批保存。预留最后几轮核对题目和交付物。

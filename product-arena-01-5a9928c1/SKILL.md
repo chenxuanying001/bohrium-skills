@@ -45,6 +45,12 @@ python -B "$S/deliver.py" draft "$C" "$O" "$W/draft.json"
 
 比较 `audit.json` 中的 `required`、`filled`、`missing_ids` 和 `excluded_sources`。核对 `translation.md` 纯译文、`bilingual.md` 对照稿、`alignment.json` 中的来源与句子范围、`terms.csv` 术语数。术语按位置从长到短匹配，两个原词指向同一译名时不能共用一次命中。`review_claim_assignment` 提示术语附近的数值或语气可能换了对象，回看上下文判定。跨语言重排和同义改写也会触发提示，不能据此机械改译。`review_repeated_rendering` 指向同文件内相同原句的另一种译法，核实是否有语境依据。遇到“分别”、respectively、至少或至多，按原文列出每个对象和对应数值，不能只核对数字总数。仅需纯译文时，将主答复改为对应纯译文。
 
+## 复核每个句子的证据
+
+先对照原文标出“谁、在什么条件下、观察到什么、由哪条引文支持”，再读一次译文重建这四项。原文第一段若出现两句分别报告 4 ms [1] 和 9 ms [2]，译文把 9 ms 给了第一句，即使所有数字和引文都在，也要回到对应句修正。
+
+查看 `alignment.json` 中的 `sentence_alignment`。等句数时按位置比较，`source_record_span` 指向原记录，`before_span` 和 `after_span` 指向本行两侧，均从 0 开始且不含右端。用 `review_sentence_binding` 的 `differences` 定位发生移动的数值、公式、引文、术语或语气。合理调序需逐句给出对应关系。拆分或合并显示 `unpaired`，按含义人工对应。遇到 `review_document_anchors`，核对标题级别、链接目的地和 LaTeX 标签，保留可跳转的原始标识。
+
 ## 完成交付
 
 打开 `audit.json`，逐条处理 `flags` 与 `input_review`。退出 2 时先修复计划并重跑，无法解决时按题面说明部分完成的范围与原因。退出 0 仍可能有 `review`。`checked` 只描述程序已检查的项目。实际冲突、未报告、不可读和软件失败分别写明。不要修改产物绕过检查，输出有变动时从计划重新生成。

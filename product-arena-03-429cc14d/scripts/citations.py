@@ -69,6 +69,15 @@ def stable_order(records,merges):
     return sorted(records,key=priority)
 
 
+KEYED=re.compile(r"(\\(?:[cC]ite[pt]?|[tT]extcite|[pP]arencite|[aA]utocite|[fF]ootcite)\*?\s*(?:\[[^\[\]]*\]\s*){0,2})\{([^{}]+)\}")
+def from_keys(match):
+    cmd=KEYED.fullmatch(match)
+    if cmd:
+        return cmd[1],[x.strip() for x in cmd[2].split(",")]
+    if re.fullmatch(r"\[\s*@[^\s;@\[\]]+(?:\s*;\s*@[^\s;@\[\]]+)*\s*\]",match):
+        return "",[x.strip()[1:] for x in match[1:-1].split(";")]
+    return "",[]
+
 def build(a):
     p=a.p
     style=p.get("style","numeric")
@@ -165,7 +174,25 @@ def build(a):
         claims=[]
         mapped=[]
         selected=c.get("keys",[])
-        if c.get("resolve_old"):
+        if c.get("resolve_keys"):
+            prefix,prior=from_keys(match)
+            if mode!="replace" or not prior or c.get("resolve_old"):
+                a.issue(tag,"invalid_key_marker",match)
+                continue
+            unknown=[k for k in prior if k not in lookup]
+            if unknown:
+                a.issue(tag,"unknown_reference",unknown)
+                continue
+            selected=c.get("keys",prior)
+            reason=c.get("change_reason") if selected else c.get("delete_reason")
+            if {lookup.get(k,k) for k in selected}!={lookup[k] for k in prior} and not str(reason or "").strip():
+                a.issue(tag,"citation_set_changed",prior)
+                continue
+            if selected and style!="latex" and ("[" in prefix or re.search(r"citet|textcite|footcite",prefix,re.I)):
+                a.issue(tag,"manual_locator_or_narrative",match)
+                continue
+            history[tag]={"source_command":prefix,"old_keys":prior,"change_reason":reason}
+        elif c.get("resolve_old"):
             nums=parse_marker(match) if mode=="replace" else None
             if not nums or not isinstance(mapping,dict):
                 a.issue(tag,"invalid_old_marker",match)
@@ -260,17 +287,22 @@ def build(a):
                 continue
             parts.append(text[cursor:start])
             marker=mark(keys)
+            prefix=history.get(tag,{}).get("source_command")
+            if keys and style=="latex" and prefix:
+                marker=prefix+"{"+",".join(keys)+"}"
             if mode=="after" and marker and style in ("numeric","author-year"):
                 marker=" "+marker
             parts.append(marker)
             pt={"point":tag,"sid":sid,"original":text,"from":text[start:end],"to":marker,"range":[start,end],"canonical":keys,"support":support,"deletion":reason}
+            offset=sum(map(len,parts))
+            pt["output_range"]=[offset-len(marker),offset]
             pt.update(history.get(tag,{}))
             pt["numbers"]=[ids[k] for k in keys]
             points.append(pt)
             a.changes.append(pt)
             cursor=end
         parts.append(text[cursor:])
-        if re.search(r"[\[［]\s*\d+(?:[,，、;；\-–—− ]+\d+)*\s*[\]］]|<sup>\d|\\cite\w*\{|\\parencite\{|\[@|\[(?:CITE|REF)\b"," ".join(parts[::2])):
+        if KEYED.search(" ".join(parts[::2])) or re.search(r"[\[［]\s*\d+(?:[,，、;；\-–—− ]+\d+)*\s*[\]］]|<sup>\d|\\cite\w*\{|\\parencite\{|\[@|\[(?:CITE|REF)\b"," ".join(parts[::2])):
             a.issue(sid,"unmapped_marker")
         body.append("".join(parts))
     used=sorted(order,key=lambda k:(author(refs[k]),year(k),key(refs[k]["title"]))) if style=="author-year" else order
@@ -288,7 +320,7 @@ def build(a):
     content="\n\n".join(body)
     save(a.out/filename,content+("\n" if style=="latex" else "\n\n## "+p.get("heading","References")+"\n\n"+"\n\n".join(bib)+"\n"))
     summary={"style":style,"id_map":lookup,"first_appearance":ids,"unused":sorted(set(refs)-set(used)),"records":refs,"points":points}
-    summary["citation_index"]={k:[{"sid":c["sid"],"point":c["point"],"range":c["range"]} for c in points if k in c["canonical"]] for k in used}
+    summary["citation_index"]={k:[{"sid":c["sid"],"point":c["point"],"range":c["range"],"output_range":c["output_range"]} for c in points if k in c["canonical"]] for k in used}
     save(a.out/"crosswalk.json",summary)
     return a.done({"unique":len(refs),"used":len(used),"points":len(points),"unused":summary["unused"]},[filename,"references.md","references.bib","crosswalk.json"])
 

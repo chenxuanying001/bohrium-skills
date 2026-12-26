@@ -100,6 +100,17 @@ def audit_claim(a,label,c,pins,paper):
     sign={"higher_than":1,"lower_than":-1}.get(pred)
     paired_measure(a,label,c,pins)
     if sign and c.get("polarity")=="positive":
+        if c.get("support")=="direct" and left and right:
+            # A negation is not proof of the reverse inequality.
+            for u,v,direction in ((left,right,sign),(right,left,-sign)):
+                link=(r"(?:higher\s+than|greater\s+than|高于)" if direction>0 else
+                      r"(?:lower\s+than|less\s+than|低于)")
+                denial=(r"(?<![a-z0-9_])"+re.escape(key(u))+r"(?![a-z0-9_])\s*"
+                        r"(?:(?:was|is|were|are)\s+)?(?:not\s+|never\s+|并不|不|未)"+link+
+                        r"\s*(?<![a-z0-9_])"+re.escape(key(v))+r"(?![a-z0-9_])")
+                if any(re.search(denial,key(p["quote"])) for p in pins):
+                    a.issue(label,"negated_comparison",pred)
+                    break
         observed=set()
         for p in pins:
             observed.update(explicit_comparison(p["quote"],left,right))

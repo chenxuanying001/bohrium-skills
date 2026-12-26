@@ -66,6 +66,13 @@ def pinpoint(a,cid,text,by_work,own,role):
         spans.append(span)
         if not own and role in ("background","related"):
             unit_review(a,cid,span,source)
+            trend=[r"上升|提高|增加|增长|\b(?:increas(?:ed|es)|rose|higher)\b",r"下降|降低|减少|\b(?:decreas(?:ed|es)|fell|lower)\b"]
+            def signs(t):
+                return [i for i,x in enumerate(trend) if re.search(x,t,re.I)]
+            before=signs(" ".join(hit["quote"] for hit in source))
+            after=signs(CITE.sub("",s))
+            if len(keys)==1 and len(before)==len(after)==1 and before!=after:
+                a.issue(cid,"verify_effect_direction",{**span,"ask":"核对比较基线、效应方向与否定词。"},"review")
         if not explicit or len(all_refs)<2 or role not in ("background","related") or own:
             continue
         # A scoped contradiction only exists if each compared clause has an explicit reference.
@@ -181,6 +188,11 @@ def build(a):
                 covered.add(gap)
             if local and all(x["file"] in {t["file"] for w in works.values() for t in w["anchors"]} for x in local):
                 a.issue(cid,"check_own_vs_cited_work",None,"review")
+            support_text=" ".join(t["quote"] for t in local)
+            planned_only=r"计划|拟开展|拟采用|尚未|拟在|拟对|拟将|\b(?:plan(?:ned|s)? to|will|propos(?:e|ed) to|not yet)\b"
+            completed=r"已完成|实验证实|结果表明|显著提高|验证了|证实了|\b(?:demonstrated|confirmed|achieved|observed|outperformed|showed)\b"
+            if re.search(planned_only,support_text,re.I) and re.search(completed,text,re.I) and not re.search(planned_only,text,re.I):
+                a.issue(cid,"verify_completion_against_plan",{"claim":text,"own":[t["id"] for t in local],"ask":"请核对完成状态并补充本研究的结果记录，只有计划时请改写为计划。"},"review")
             if local and cited:
                 only_external=sorted(set(numbers(CITE.sub("",text)))-set(numbers(" ".join(t["quote"] for t in local))))
                 if only_external:
@@ -241,15 +253,33 @@ def build(a):
         if style=="latex":
             return "\\cite{"+k+"}"
         return "["+str(cite_order[k])+"]"
+    def render(text):
+        # Group only adjacent records. Punctuation and discursive text separate groups.
+        esc=tex_escape if style=="latex" and not p.get("raw_latex") else str
+        chunks=[]
+        at=0
+        for group in re.finditer(r"(?:\[@[a-zA-Z][\w.-]*\])+",text):
+            chunks.append(esc(text[at:group.start()]))
+            keys=list(dict.fromkeys(CITE.findall(group[0])))
+            if len(keys)==1 or not all(k in works for k in keys):
+                chunks.append(CITE.sub(display,group[0]))
+            elif style=="latex":
+                chunks.append(r"\cite{"+",".join(keys)+"}")
+            elif style=="author-year":
+                chunks.append("("+"; ".join(str(works[k].get("author","?"))+", "+labels[k] for k in keys)+")")
+            else:
+                chunks.append("["+", ".join(str(cite_order[k]) for k in keys)+"]")
+            at=group.end()
+        return "".join(chunks)+esc(text[at:])
     headings=p.get("headings",{"background":"Introduction","related":"Related work","gap":"Open question","contribution":"Contributions"})
     paragraphs=[]
     prose={}
     for role in order:
         head=headings.get(role)
         if head:
-            paragraphs.append(("\\section{"+head+"}") if style=="latex" else "## "+head)
+            paragraphs.append(("\\section{"+tex_escape(head)+"}") if style=="latex" else "## "+head)
         for c in sections[role]:
-            c["rendered"]=CITE.sub(display,c["text"])
+            c["rendered"]=render(c["text"])
         prose[role]="\n\n".join(p.get("join"," ").join(c["rendered"] for c in items)
                                   for _,items in groupby(sections[role],key=lambda x:x.get("paragraph",1)))
         paragraphs.append(prose[role])

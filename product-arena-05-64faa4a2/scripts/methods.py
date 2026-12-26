@@ -67,6 +67,24 @@ def overlap_check(a,split,pins,questions):
                 if label not in tokens and not text_has(label,source):
                     no_source.append(label)
                 seen[label]=phase
+        if level=="sample":
+            # Only compare explicit labelled lists. Avoid assigning unlabelled tokens to a phase.
+            membership=defaultdict(set)
+            for pin in pins:
+                for hit in re.finditer(r"(?i)\b(train(?:ing)?|test(?:ing)?|val(?:idation)?|dev)\s+IDs?\s*[:=]?\s*([^\n.;。；]+)",pin["quote"]):
+                    phase=hit[1].lower()
+                    phase={"training":"train","testing":"test","validation":"val"}.get(phase,phase)
+                    for item in re.findall(r"[A-Za-z0-9_-]+",hit[2]):
+                        membership[item].add(phase)
+            mismatches=[]
+            for idx,phase in seen.items():
+                actual={"training":"train","testing":"test","validation":"val"}.get(phase.lower(),phase.lower())
+                if idx in membership and actual not in membership[idx]:
+                    mismatches.append({"id":idx,"expected":sorted(membership[idx]),"given":phase})
+            details["source_membership_mismatch"]=mismatches
+            if mismatches:
+                a.issue(dataset,"split_membership_mismatch",mismatches[:10])
+                questions.append(f"{dataset} 的样本分组与原始清单不符，请核对 {mismatches[0]['id']} 及其所属数据版本。")
         if details["overlap"]:
             a.issue(dataset,"split_overlap" if level=="sample" else "group_leakage",details["overlap"][:10])
             questions.append(f"{dataset} 的 {level} 标识出现重复，请对照样本清单确认是否需要重新划分。")
@@ -180,6 +198,8 @@ def build(a):
         pins=a.pins(name,split.get("refs"))
         parts=split.get("parts",{})
         values=[numeric(x) for x in parts.values()]
+        if any(v is not None and v!=int(v) for v in values):
+            a.issue(name,"fractional_sample_count",parts)
         if None in values or any(v<0 for v in values) or numeric(split.get("total"))!=sum(values):
             a.issue(name,"split_total_mismatch",parts)
         check_numbers(a,name," ".join(map(str,[*parts.values(),split.get("total","")])),pins)
@@ -203,6 +223,10 @@ def build(a):
         missing=row.get("missing")
         pins=a.pins(item,row.get("refs"),not missing and not row.get("parameters"))
         chosen=[]
+        scopes={observations.get(field(k),{}).get("selected",{}).get("scope") for k in row.get("parameters",[]) if observations.get(field(k),{}).get("selected")}
+        if len(scopes)>1 and not row.get("scope"):
+            a.issue(item,"mixed_runs_without_attribution",sorted(map(str,scopes)),"review")
+            questions.append(f"{item} 同时使用多个运行的参数。请按运行拆段，分别给出范围及日志。")
         if missing:
             a.issue(item,"missing_material",missing,"review")
             questions.append(str(missing))
@@ -232,6 +256,14 @@ def build(a):
             step_ids.append(item)
         if section=="controls":
             a.fields(item,row,"baseline fixed varied")
+            def factors(name):
+                x=row.get(name,[])
+                items=x if isinstance(x,list) else re.split(r"[,，、;；]|\s+and\s+",str(x))
+                return {str(k).strip().casefold() for k in items if str(k).strip()}
+            both=sorted(factors("fixed") & factors("varied"))
+            if both:
+                a.issue(item,"contradictory_control",both)
+                questions.append(f"{item} 的 {', '.join(both)} 同时列入固定和改变条件，请确认真实对照设置。")
         if section=="dataset" and not missing:
             for split in checks:
                 if (row.get("dataset")==split["dataset"] or (not row.get("dataset") and len(checks)==1)):

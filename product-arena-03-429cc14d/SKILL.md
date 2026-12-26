@@ -66,3 +66,11 @@ python -B "$S/folio.py" check "$C" "$O/result.json"
 
 
 如须保留生成后的手工修改，先核对文件指纹和相关附件，再按 README.md 的 `--reviewed` 步骤记录改动。
+
+## 旧稿中已有键和页码
+
+在 citations 的单个点填写原句标识 sid、精确 match 和 "resolve_keys": true。支持单层可选注记的 \cite、\citep、\citet、\textcite、\parencite 等常用命令，以及 [@A; @B]。不要与 resolve_old 混用。每条引用仍须用 support 提供正文证据与关系，缺证据时保留待核状态。
+
+同一处多键按首现去重。转成 LaTeX 时保留命令、星号和页码，转换到其他样式遇到定位注记或叙述引用会停止该点替换，须手工保留定位词。更换来源要有 change_reason，清空要有 delete_reason。用 crosswalk.json 的 range 和 output_range 分别在同一段改前、改后文字按零起点左闭右开回读。
+
+从技能根目录执行 `python -B examples/check_final.py` 可离线复核，数据仅用于自检。

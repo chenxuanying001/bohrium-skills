@@ -313,6 +313,41 @@ def _assign_column(bbox: list[float], gutters: list[tuple[float, float]]) -> int
     return col
 
 
+def _segment_columns(lines: list[dict[str, Any]], width: float, body: float) -> int:
+    """Re-estimate gutters on each side of a visually independent section heading."""
+    lines.sort(key=lambda ln: (ln["bbox"][1], ln["bbox"][0]))
+    if not lines:
+        return 1
+    breaks = []
+    # A central third column may also be centered. Require heading typography
+    # AND vertical isolation from all neighboring columns at the heading.
+    for idx, ln in enumerate(lines):
+        x0, y0, x1, y1 = ln["bbox"]
+        title = ln["text"].strip()
+        heading = (ln["is_bold"] or ln["font_size"] >= body * 1.12 or
+                   bool(_CANONICAL_HEADING_RE.match(title)))
+        if not (heading and ln.get("has_geometry", True) and 1 <= len(title) <= 110):
+            continue
+        if not (x0 < width / 2 < x1 and (abs(x0+x1-width) < width * .14 or x1-x0 >= width*.62)):
+            continue
+        if any(min(y1, b["bbox"][3]) - max(y0, b["bbox"][1]) > .24 * body
+               for b in lines if b is not ln):
+            continue
+        breaks.append(idx)
+    # A page consisting of ordinary centered single-column headers stays intact.
+    cuts = [-1, *breaks, len(lines)]
+    bands = [lines[a+1:b] for a,b in zip(cuts, cuts[1:])]
+    inferred = [detect_column_gutters(group, width) for group in bands]
+    if not any(inferred):
+        bands, inferred, breaks = [lines], [detect_column_gutters(lines,width)], []
+    for idx in breaks:
+        lines[idx]["_col"] = 0
+    for group, gutters in zip(bands, inferred):
+        for ln in group:
+            ln["_col"] = _assign_column(ln["bbox"], gutters)
+    return 1 + max(map(len, inferred))
+
+
 def _join_lines_dehyphenate(lines: list[dict[str, Any]]) -> tuple[str, list[str]]:
     """Join wrapped lines within a block, conservatively removing end-of-line soft wraps."""
     raw_texts = [ln["text"].strip() for ln in lines if ln["text"].strip()]
@@ -325,9 +360,11 @@ def _join_lines_dehyphenate(lines: list[dict[str, Any]]) -> tuple[str, list[str]
         if m_prev and m_next:
             prefix_word = m_prev.group(1).lower()
             # Preserve common compound prefixes like non-, multi-, cross-, two-, gas-, self-, co-, pre-
-            if prefix_word not in {"non", "multi", "cross", "two", "three", "single", "dual", "gas", "self", "pre", "post", "sub", "semi", "anti", "inter", "intra"}:
+            if prefix_word not in {"co", "non", "multi", "cross", "two", "three", "single", "dual", "gas", "self", "pre", "post", "sub", "semi", "anti", "inter", "intra"}:
                 acc = acc[:-1] + nxt
-                continue
+            else:
+                acc += nxt
+            continue
         acc = acc + " " + nxt
     return acc, raw_texts
 
@@ -629,12 +666,7 @@ def extract_document_layout(
             })
 
         # 3. Gutter projection + horizontal band partitioning around spanning lines
-        gutters = detect_column_gutters(main_lines, page_w)
-        num_cols = len(gutters) + 1
-        for ln in main_lines:
-            ln["_col"] = _assign_column(ln["bbox"], gutters) if num_cols > 1 else 1
-
-        main_lines.sort(key=lambda l: (l["bbox"][1], l["bbox"][0]))
+        num_cols = _segment_columns(main_lines, page_w, body_median)
         bands: list[tuple[str, list[dict[str, Any]]]] = []
         for ln in main_lines:
             bkind = "span" if ln["_col"] == 0 else "cols"

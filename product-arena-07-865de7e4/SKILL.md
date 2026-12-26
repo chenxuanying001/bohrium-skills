@@ -42,7 +42,14 @@ python -B "$S/texcheck.py" "$W/revision/main.tex" "$W/build-01" --before "$W/ori
 
 检查 `build.json` 的 visited、依赖和日志，复核拆行的引用、子文档和示例代码。若 PyMuPDF 可用且编译成功，可从 `logs/pages.json` 读取每页的文本指纹和检查提示，在 `logs/pages/` 逐页查看。无文字层、未解标记和边界提示都要打开 PDF 判断。核查 `source` 与实际构建记录一致。
 
-若有原稿，逐条打开 `science_changes.md`，定位公式、表头和单元格，核对新旧行与原始依据。误改先修正。只把确需修改的条目写进 `$W/review.json`，数组元素如 `{"id":"本次差异的实际ID","basis":"要求出处、原值和修订依据"}`。给原构建命令增加 `--review "$W/review.json"` 并换新输出目录。修改内容或行位置会使旧确认失效。`build.json` 中 science_review.pending 应为 0，再核查 PDF。缺少依据时保留待核状态。随稿交付两份 science_changes 文件及所需依据。
+若有原稿，逐条打开 `science_changes.md`，定位正文量值、公式、表头和单元格，核对新旧行与原始依据。误改先修正。只把确需修改的条目写进 `$W/review.json`，数组元素如 `{"id":"本次差异的实际ID","basis":"要求出处、原值和修订依据"}`。给原构建命令增加 `--review "$W/review.json"` 并换新输出目录。修改内容或行位置会使旧确认失效。`build.json` 中 science_review.pending 应为 0，再核查 PDF。缺少依据时保留待核状态。随稿交付两份 science_changes 文件及所需依据。
+
+### 量值与表格怎么回查
+
+1. 在 `science_changes.json` 中逐项核对 `measurement` 的 before、after 和源文件行号。先看正负号、指数、有效数字和百分号，再看单位前缀、分母及区间端点。例如将 `\qty{3.40}{\milli\gram\per\litre}` 中的 milli 改成 micro 会改变数量级。原始数据没有授权换算时，恢复原单位。
+2. 对照 `cell` 指出的表名、行名和列名，在 PDF 中沿列向上核实单位。花括号内的首个表头、`\shortstack` 内部换行及 `\&` 应完整保留。表内公式按所在单元格核查，表外公式按 `math` 核查。同一处改动只需核对所属范围。
+3. 自动识别覆盖常见带单位的正文读数，以及 siunitx 的 `\qty`、`\SI`、区间和部分数值命令。裸数字、自定义宏、跨行合并、复杂排版和单位换算应再查 `changes.diff`、原始材料和 PDF。对重复读数或大段重排，按所在句逐项核实对应关系。不得批量确认未知变更。
+4. 在作品根目录运行 `python -B examples/check_final.py`，回读临时双文件工程的静态报告。该例预期 4 处正文量值、3 个单元格、1 个公式发生变化。实际编译请另按上文要求指定引擎。
 
 ## 交付
 

@@ -43,6 +43,12 @@ python -B "$S/deliver.py" draft "$C" "$O" "$W/draft.json"
 
 通读 `manuscript.md`，检查 `changes.csv` 每句的类型及理由。`alignment.json` 记录位置和字符差异，`terms.csv` 记录术语覆盖。回到原文复核 `review_certainty`、`review_hedge`、`review_claim_assignment`，区分真正的语气或对象改变与合理调序。含“分别”或 respectively 的句子按组列出变量和值。对照 `review_parallel_binding` 检查是否把数值换给了另一组，依照 `review_bound_direction` 检查上下界和严格程度。`choices.json` 每条改动带来源与复核提示，按原顺序只改 `decision` 和 `note`，确认采用的理由也可记入 `note`。对比 `required`、`filled` 和 `missing_ids`。缺失时清洁稿暂用原句，该句仍待处理。若某处修订不妥，复制 `choices.json` 到工作区，按 README 用 `decide` 选择性回退，再用新计划重新生成清洁稿与草稿。
 
+## 控制修改幅度并复核论断
+
+优先修正可定位的语法、搭配和歧义，原句通顺时保留原句。理由要指出原文问题及改动依据。比如把“Some samples was stable.”改为“Some samples were stable.”只修正主谓一致。不能为使陈述有力而把 Some 改成 All。若逻辑或事实本身可疑，将疑问单列给作者，保留原文判断。
+
+把需要区分的实验组、变量或模型写入术语表，名称不变时两侧填写相同字符串。对照 `alignment.json` 中的 `claim_scope`，按 `review_predicate_scope` 核对并列分句中数值、否定与推测各属哪个对象。按 `review_claim_roles` 核对谁预测、激活或抑制谁。按 `review_scope_words` 核对样本范围和义务强度。位置基于本行原文或改文，从 0 开始且不含右端。先检查语序和主被动转换，未能确认原意时在 `choices.json` 回退该句并说明原因。
+
 ## 完成交付
 
 打开 `audit.json`，逐条处理 `flags` 与 `input_review`。退出 2 时先修复计划并重跑，无法解决时按题面说明部分完成的范围与原因。退出 0 仍可能有 `review`。`checked` 只描述程序已检查的项目。实际冲突、未报告、不可读和软件失败分别写明。不要修改产物绕过检查，输出有变动时从计划重新生成。

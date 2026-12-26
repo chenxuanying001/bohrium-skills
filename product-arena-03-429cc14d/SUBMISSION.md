@@ -29,3 +29,7 @@
 原稿有编号表时，在 plan 根部写 `"old_numbers":{"2":"workA","3":"workB","4":"workC"}`，仅对确认是引用的标记加 `"resolve_old":true`。如 `{"sid":"S00001","match":"［２–４］","resolve_old":true}` 将按旧表展开，再去重、重排。用 support 逐键补充论据。范围缺键或非法时保留原标记并报错，不能只改一部分。刻意更改集合须给 keys 与 change_reason，整处删除用空 keys 和 delete_reason。检查 crosswalk.json 的 points、old_numbers、old_keys、canonical 和 citation_index。数组下标、区间数据与纯脚注须区分，绝不整稿无差别替换。
 
 执行 `python -B examples/check_stability.py`。同一合成稿把四个旧号合成三条身份，颠倒文献库时旧逻辑更换 DOI 主键，新版保留 aa。对调段落后 Beta 从 [1] 更新到 [3]，全角范围中的共享条目也同步。缺少旧号 3、擅自删键、重叠编辑均被标出。样稿只有题录，会保留论据复核提醒。此检查衡量编号一致性，论断是否确获来源支持还需回读原文。
+
+### 旧稿中已有键和页码
+
+用含两段注记的 \citep 和后接的 Pandoc 引用测试，去重后页码与两个回读区间相符。丢失一个来源、遗漏带注记命令和可能丢失页码的样式转换均触发提示。 从技能根目录执行 `python -B examples/check_final.py` 可复现上述本地合成测试，不涉及组织方案例。

@@ -225,6 +225,38 @@ def checkpair(a,unit,before,after,terms,counts,matches):
         a.issue(unit,"unfilled_marker")
     return evidence
 
+def sentence_bindings(a,item,before,after,original,edited,offset,terms,matches):
+    """Positional checks never assume a reordered sentence is an actual mistranslation."""
+    if len(original)!=len(edited):
+        return {"method":"unpaired","pairs":[]}
+    pairs=[]
+    for pos,((l,r),(u,v)) in enumerate(zip(original,edited),1):
+        src,dst=before[l:r],after[u:v]
+        x,y=protected(src),protected(dst)
+        bp,ap=prose(src),prose(dst)
+        if bound_pairs(bp) and bound_pairs(bp)==bound_pairs(ap):
+            bp,ap=bound_neutral(bp),bound_neutral(ap)
+            for name in ("inequality","comparisons"):
+                x[name],y[name]=protected(bp)[name],protected(ap)[name]
+        for name,rx in RISK.items():
+            x[name]=[name]*len(re.findall(rx,bp,re.I))
+            y[name]=[name]*len(re.findall(rx,ap,re.I))
+        x["preferred"]=[terms[t] for t,spans in matches[0](bp).items() for _ in spans]
+        y["preferred"]=[t for t,spans in matches[1](ap).items() for _ in spans]
+        changes={k:{"from":x[k],"to":y[k]} for k in x if Counter(x[k])!=Counter(y[k])}
+        rec={"position":pos,"source_record_span":[offset+l,offset+r],
+             "before_span":[l,r],"after_span":[u,v],"differences":changes}
+        pairs.append(rec)
+        if changes and len(original)>1:
+            a.issue(item,"review_sentence_binding",rec,"review")
+    return {"method":"positional","pairs":pairs}
+
+def document_anchors(text):
+    """Compare only machine-readable anchors, excluding displayed link captions."""
+    return {"links":re.findall(r"\]\(([^()\s]+)(?:\s+['\"][^)\n]*['\"])?\)",text),
+            "tex":re.findall(r"\\(?:label|url|begin|end|includegraphics)(?:\[[^\]\n]*\])?\{[^{}\n]*\}",text),
+            "headers":re.findall(r"(?m)^[ \t]*(#{1,6})(?=\s)",text)}
+
 def patches(old,new):
     return [{"op":op,"before":[i,j],"after":[p,q],"removed":old[i:j],"inserted":new[p:q]}
             for op,i,j,p,q in difflib.SequenceMatcher(None,old,new,autojunk=False).get_opcodes() if op!="equal"]
@@ -305,6 +337,9 @@ def build(a,translation):
             row["reverted"]=r["reverted"]
         if row["uncertainty"]:
             a.issue(i,"author_review",row["uncertainty"],"review")
+        row["sentence_alignment"]=sentence_bindings(a,i,before,after,original_sentences,edited_sentences,unit["start"],terms,matchers)
+        if document_anchors(before)!=document_anchors(after):
+            a.issue(i,"review_document_anchors",{"from":document_anchors(before),"to":document_anchors(after)},"review")
         aligned.append(row)
         if translation:
             body.append(f"### {i} · {evidence['file']} {evidence['loc']}\n\n{before.strip()}\n\n{after.strip()}\n\n> {reason or r.get('verbatim_reason','')} {row['uncertainty'] or ''}")

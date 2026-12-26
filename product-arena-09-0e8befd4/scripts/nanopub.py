@@ -133,9 +133,9 @@ def build(a):
             a.issue(label,"review_inference_strength",None,"review")
         if any(not isinstance(claim.get(f),str) for f in ("subject","object","text")):
             a.issue(label,"split_compound_claim")
-        evidence=norm(" ".join(e["quote"] for e in pins))
         from condition_link import match_condition
         pins=match_condition(a,label,claim,pins)
+        evidence=norm(" ".join(e["quote"] for e in pins))
         audit_claim(a,label,claim,pins,paper)
         if len(re.findall(r"[。！？]|[.!?](?:\s|$)",str(claim.get("text",""))))>1:
             a.issue(label,"split_or_explain_compound",None,"review")
