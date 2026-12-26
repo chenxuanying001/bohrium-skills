@@ -3119,11 +3119,9 @@ def execute_series_build(
                 assert final_png_path is not None
                 staged_png = _staged_for(final_png_path)
                 from PIL import Image
-                # A JPEG/WebP source must be re-encoded, not renamed as a PNG.
-                with Image.open(src_for_png) as pim:
-                    png_metadata = {"dpi": pim.info["dpi"]} if "dpi" in pim.info else {}
-                    pim.convert("RGBA" if "A" in pim.getbands() or "transparency" in pim.info else "RGB").save(
-                        staged_png,format="PNG",**png_metadata)
+                from raster_slots import write_panel
+                pixel_counts,pixel_bindings=write_panel(fp,src_for_png,staged_png,asset_catalog,
+                    lambda xml,dest,d: render_svg_to_png(xml,dest,dpi=d))
                 staged_moves.append((staged_png, final_png_path))
                 from PIL import Image
 
@@ -3144,9 +3142,9 @@ def execute_series_build(
                     "original_labels": list(fp.get("preserve_labels") or []),
                     "unified_labels": list(fp.get("preserve_labels") or []),
                     "required_assets": fp.get("required_assets", []),
-                    "placed_asset_counts": {},
+                    "placed_asset_counts": pixel_counts,
                     "unbound_required_assets": [],
-                    "node_bindings": [],
+                    "node_bindings": pixel_bindings,
                     "viewBox": f"0 0 {pw} {ph}",
                 }
             else:

@@ -48,7 +48,7 @@ def _sha256_file(path: Path) -> str:
     return _sha256_bytes(path.read_bytes())
 
 
-def _normalize_bytes_to_real_png(raw_bytes: bytes, dest_png: Path) -> dict[str, Any] | None:
+def _normalize_bytes_to_real_png(raw_bytes: bytes, dest_png: Path, allow_small: bool=False) -> dict[str, Any] | None:
     """Decode arbitrary image bytes via Pillow and write a fresh normalized RGBA PNG."""
     if not raw_bytes or len(raw_bytes) < 64:
         return None
@@ -57,7 +57,7 @@ def _normalize_bytes_to_real_png(raw_bytes: bytes, dest_png: Path) -> dict[str, 
 
         with Image.open(io.BytesIO(raw_bytes)) as im:
             im.load()
-            if im.width < 24 or im.height < 24:
+            if im.width < (24 if not allow_small else 1) or im.height < (24 if not allow_small else 1):
                 return None
             rgba = im.convert("RGBA")
             rgb = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
@@ -92,7 +92,7 @@ def prepare_symbol_or_file_as_png(
         if sp.is_file():
             ext = sp.suffix.lower()
             if ext in {".png", ".jpg", ".jpeg", ".webp"}:
-                return _normalize_bytes_to_real_png(sp.read_bytes(), dest_png)
+                return _normalize_bytes_to_real_png(sp.read_bytes(), dest_png, allow_small=True)
             if ext == ".svg":
                 svg_txt = sp.read_text(encoding="utf-8", errors="replace")
                 render_svg_fn(svg_txt, dest_png, 192)
@@ -271,7 +271,7 @@ def compile_validated_image_jobs(
             m_att = build_edit_mask_png(target_dims[0], target_dims[1], prot_regs, att_dir / f"mask_{slugify_id(fid)}.png")
             job_atts.append({"role": "edit_mask", "figure_id": fid, "name": f"mask_{slugify_id(fid)}.png", **m_att})
 
-        for ra in fp.get("required_assets", []):
+        for ra in list(fp.get("required_assets", []))+[sl for sl in fp.get("placement_slots",[]) if sl.get("asset_id")]:
             aid = str(ra["asset_id"])
             if int(ra.get("required_count", 1)) > 0 and aid in asset_png_map:
                 if not any(a.get("role") == "canonical_asset" and a.get("asset_id") == aid for a in job_atts):
@@ -296,7 +296,12 @@ def compile_validated_image_jobs(
         roles=[(a.get("object_type"),a.get("asset_id"),a.get("required_count",1),a.get("node_id")) for a in fp.get("required_assets") or []]
         if roles:
             prompt += f" Final object, canonical asset, count, target node {roles}. Do not add duplicate objects."
-        for key,action in (("protected_regions","Keep pixels unchanged"),("empty_guard_zones","Leave clear"),("text_free_zones","No text"),("placement_slots","Leave empty for exact icon overlay")):
+        for sl in fp.get("placement_slots",[]):
+            instruction="Render required object" if sl.get("require_model_ink") else "Leave empty for exact icon overlay"
+            prompt+=f" {instruction} at {json.dumps(sl,ensure_ascii=False)}."
+        if fp.get("edges"):
+            prompt+=" Respect each edge style and direction. "+json.dumps([{k:e.get(k) for k in ("from","to","style","bidirectional")} for e in fp["edges"]],ensure_ascii=False)
+        for key,action in (("protected_regions","Keep pixels unchanged"),("empty_guard_zones","Leave clear"),("text_free_zones","No text")):
             if fp.get(key):
                 prompt += f" {action} at {json.dumps(fp[key],ensure_ascii=False)}."
         jobs.append(
@@ -337,8 +342,8 @@ def _compute_region_rmse(img_a_path: Path, img_b_path: Path, region: dict[str, A
     from PIL import Image
 
     with Image.open(img_a_path) as ia, Image.open(img_b_path) as ib:
-        ra = ia.convert("RGB")
-        rb = ib.convert("RGB")
+        ra = ia.convert("RGBA")
+        rb = ib.convert("RGBA")
         if ra.size != rb.size:
             rb = rb.resize(ra.size)
         x = max(0, int(round(float(region.get("x", 0)))))
@@ -348,7 +353,7 @@ def _compute_region_rmse(img_a_path: Path, img_b_path: Path, region: dict[str, A
         x1 = min(ra.width, x + w)
         y1 = min(ra.height, y + h)
         if x1 <= x or y1 <= y:
-            return 0.0
+            return 255.0
         ca = ra.crop((x, y, x1, y1)).tobytes()
         cb = rb.crop((x, y, x1, y1)).tobytes()
         if not ca or len(ca) != len(cb):

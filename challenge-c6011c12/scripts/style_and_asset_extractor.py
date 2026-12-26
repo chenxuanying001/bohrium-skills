@@ -2091,13 +2091,17 @@ def discover_and_extract(
                     out_list.append({"figure_id": str(k), "path": v})
         return out_list
 
+    def _first_value(*values):
+        """Zero is a valid scientific value and graph identifier."""
+        return next((v for v in values if v is not None and str(v).strip()), "")
+
     def _normalize_fig_entry(
         entry: dict[str, Any],
         idx: int,
         default_operation: str = "auto",
         search_dirs_override: list[Path] | None = None,
     ) -> dict[str, Any]:
-        fid = str(entry.get("figure_id") or entry.get("stage_id") or entry.get("id") or entry.get("name") or f"figure_{idx:02d}")
+        fid = str(_first_value(entry.get("figure_id"), entry.get("stage_id"), entry.get("id"), entry.get("name"), f"figure_{idx:02d}"))
         s_dirs = search_dirs_override or base_dirs
         st_bind = stage_override_bindings.get(fid, {})
 
@@ -2238,7 +2242,7 @@ def discover_and_extract(
         nodes: list[dict[str, Any]] = []
         for nidx, nd in enumerate(entry.get("nodes") or [], start=1):
             if isinstance(nd, dict):
-                nid = str(nd.get("id") or nd.get("node_id") or f"n{nidx}")
+                nid = str(_first_value(nd.get("id"), nd.get("node_id"), f"n{nidx}"))
                 ntype = str(nd.get("object_type") or nd.get("type") or nd.get("role") or nd.get("asset_id") or "module")
                 exp_aid = nd.get("asset_id") or nd.get("asset") or node_override_bindings.get(f"{fid}::{nid}")
                 has_explicit_cnt = ("asset_count" in nd) or ("count" in nd)
@@ -2254,8 +2258,8 @@ def discover_and_extract(
                 nodes.append(
                     {
                         "id": nid,
-                        "label": str(nd.get("label") or nd.get("text") or nd.get("title") or f"Node {nidx}"),
-                        "sublabel": str(nd.get("sublabel") or nd.get("detail") or nd.get("formula") or ""),
+                        "label": str(_first_value(nd.get("label"), nd.get("text"), nd.get("title"), f"Node {nidx}")),
+                        "sublabel": str(_first_value(nd.get("sublabel"), nd.get("detail"), nd.get("formula"))),
                         "object_type": ntype,
                         "role": str(nd.get("role") or ntype),
                         "asset_id": naid,
@@ -2282,12 +2286,12 @@ def discover_and_extract(
         explicit_edges_supplied = any(k in entry for k in ("edges", "connections", "arrows"))
         raw_edges = entry.get("edges") if "edges" in entry else (entry.get("connections") if "connections" in entry else (entry.get("arrows") or []))
         for eitem in (raw_edges or []):
-            if isinstance(eitem, dict) and (eitem.get("from") or eitem.get("source")) and (eitem.get("to") or eitem.get("target")):
+            if isinstance(eitem, dict):
                 edges.append(
                     {
-                        "from": str(eitem.get("from") or eitem.get("source")),
-                        "to": str(eitem.get("to") or eitem.get("target")),
-                        "label": str(eitem.get("label") or eitem.get("text") or ""),
+                        "from": str(_first_value(eitem.get("from"), eitem.get("source"))),
+                        "to": str(_first_value(eitem.get("to"), eitem.get("target"))),
+                        "label": str(_first_value(eitem.get("label"), eitem.get("text"))),
                         "style": str(eitem.get("style") or ("dashed" if eitem.get("dashed") else "solid")),
                         "bidirectional": bool(eitem.get("bidirectional", False)),
                     }
@@ -2303,15 +2307,14 @@ def discover_and_extract(
                     }
                 )
 
+            else:
+                # Retain malformed edges for an explicit endpoint error during validation.
+                edges.append({"from": "", "to": "", "label": "", "style": "solid", "bidirectional": False})
+
         auto_chain_flag = entry.get("auto_chain")
-        if nodes and not explicit_edges_supplied and len(nodes) >= 2:
-            if auto_chain_flag is True:
-                for i in range(len(nodes) - 1):
-                    edges.append({"from": nodes[i]["id"], "to": nodes[i + 1]["id"], "label": "", "style": "solid", "bidirectional": False})
-            elif auto_chain_flag is None:
-                # Chain sequentially for structured case input while marking `edges_inferred_auto_chain: True` for `validate-plan` review
-                for i in range(len(nodes) - 1):
-                    edges.append({"from": nodes[i]["id"], "to": nodes[i + 1]["id"], "label": "", "style": "solid", "bidirectional": False})
+        if not explicit_edges_supplied and auto_chain_flag is True:
+            for left, right in zip(nodes, nodes[1:]):
+                edges.append({"from": left["id"], "to": right["id"], "label": "", "style": "solid", "bidirectional": False})
 
         if nodes and not req_assets:
             agg: Counter[tuple[str, str]] = Counter()
@@ -2328,7 +2331,7 @@ def discover_and_extract(
             ol = ori_raw.strip().lower()
             ori = "vertical" if ol in {"vertical", "tb", "column"} else ("grid" if ol in {"grid", "2d", "matrix"} else "horizontal")
 
-        preserve_labels = [str(x) for x in (entry.get("preserve_labels") or entry.get("required_labels") or entry.get("preserved_labels") or []) if x]
+        preserve_labels = [str(x) for x in (entry.get("preserve_labels") or entry.get("required_labels") or entry.get("preserved_labels") or []) if x is not None and str(x).strip()]
         for nd in nodes:
             if nd["label"] and nd["label"] not in preserve_labels:
                 preserve_labels.append(nd["label"])
@@ -2358,8 +2361,8 @@ def discover_and_extract(
             "output_png": out_png_name,
             "_explicit_output_svg": explicit_out_svg is not None,
             "_explicit_output_png": explicit_out_png is not None,
-            "_explicit_edges": explicit_edges_supplied or (auto_chain_flag is True),
-            "auto_chain": bool(auto_chain_flag) if auto_chain_flag is not None else False,
+            "_explicit_edges": explicit_edges_supplied or isinstance(auto_chain_flag, bool),
+            "auto_chain": auto_chain_flag is True and not explicit_edges_supplied,
             "render_png": bool(entry.get("render_png", case_data.get("render_png", True))),
             "preview_dpi": entry.get("preview_dpi") or entry.get("png_dpi") or case_data.get("preview_dpi") or case_data.get("png_dpi") or 300,
             "require_image_gen": bool(entry.get("require_image_gen", False)),
@@ -2658,7 +2661,7 @@ def discover_and_extract(
                     "pointer": f"{ptr}/edges",
                     "code": "implicit_auto_chain_review",
                     "severity": "warning",
-                    "detail": f"Figure '{fp['figure_id']}' has {len(fp['nodes'])} nodes without explicit `edges` or `auto_chain: true`; sequential edges were provisionally proposed.",
+                    "detail": f"Figure '{fp['figure_id']}' has {len(fp['nodes'])} nodes without explicit `edges` or `auto_chain: true`; no links were inferred. Supply the verified graph or confirm an empty edge list.",
                 }
             )
         for r_idx, ra in enumerate(fp.get("required_assets", [])):
@@ -3009,7 +3012,9 @@ def validate_and_patch_plan(
                     fp_patch = {k: v for k, v in fp_patch.items() if k != "nodes"}
                 for k, v in fp_patch.items():
                     cur_fig[k] = v
-                if "edges" in fp_patch or fp_patch.get("auto_chain") is True:
+                if "edges" in fp_patch:
+                    cur_fig["auto_chain"] = False
+                if "edges" in fp_patch or isinstance(fp_patch.get("auto_chain"), bool):
                     cur_fig["_explicit_edges"] = True
                 cur_fig.pop("_unresolved_replacement", None)
             else:
@@ -3090,7 +3095,8 @@ def validate_and_patch_plan(
                 errors.append({"pointer": f"{ptr}/nodes", "code": "missing_nodes", "detail": f"Synthesized stage '{fid}' requires non-empty `nodes`."})
             node_ids: set[str] = set()
             for n_i, nd in enumerate(nodes):
-                nid = str(nd.get("id") or "")
+                nid = str(nd["id"]) if nd.get("id") is not None else ""
+                nd["id"] = nid
                 if not nid or nid in node_ids:
                     errors.append({"pointer": f"{ptr}/nodes/{n_i}/id", "code": "duplicate_or_empty_node_id", "detail": f"Invalid or duplicate node id '{nid}'."})
                 node_ids.add(nid)
@@ -3112,7 +3118,7 @@ def validate_and_patch_plan(
                     {
                         "pointer": f"{ptr}/edges",
                         "code": "implicit_auto_chain",
-                        "detail": f"Stage '{fid}' uses provisional sequential chain; confirm `edges` or set `auto_chain: true`.",
+                        "detail": f"Stage '{fid}' has no inferred links; confirm `edges` or set `auto_chain: true`.",
                     }
                 )
             if fp.get("auto_chain") is True and not fp.get("edges") and len(nodes) >= 2:

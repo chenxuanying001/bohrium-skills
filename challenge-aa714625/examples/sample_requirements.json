@@ -1,0 +1,13 @@
+{
+  "file_name": "demo_figure.pdf",
+  "format": "PDF",
+  "width_mm": 85.0,
+  "height_mm": 62.0,
+  "dpi": 300,
+  "color_mode": "RGB",
+  "font_family": "sans-serif",
+  "embed_fonts": true,
+  "allow_transparency": false,
+  "min_linewidth_pt": 0.6,
+  "max_file_size_mb": 5.0
+}

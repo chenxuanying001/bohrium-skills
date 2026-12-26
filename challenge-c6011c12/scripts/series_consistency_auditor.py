@@ -237,7 +237,7 @@ def _extract_output_directed_edges(
             directed_out.append((v_id, u_id))
         elif start_head and not end_head:
             directed_out.append((v_id, u_id))
-        else:
+        elif end_head:
             directed_out.append((u_id, v_id))
 
     return directed_out
@@ -339,7 +339,15 @@ def audit_series(
 
         # Pure PNG deliverable route
         if act == "pure_png":
+            from raster_slots import check_published_png,exact_slots
             png_rep = _check_png_preview_and_slots(png_path, bg_rgb=bg_rgb)
+            try:
+                slot_errors=check_published_png(png_path,fp,brec.get("node_bindings",[]))
+            except (OSError,TypeError,KeyError,ValueError) as exc:
+                slot_errors=[str(exc)]
+            deliverable_errors.extend(f"{fid}: {reason}" for reason in slot_errors)
+            if slot_errors and exact_slots(fp):
+                asset_mismatches.append({"figure_id":fid,"reason":slot_errors})
             if not (png_rep.get("exists") and png_rep.get("valid") and png_rep.get("non_blank")):
                 deliverable_errors.append(f"{fid}: invalid or blank pure PNG deliverable at {png_path}")
             if fp.get("source_raster") and Path(fp["source_raster"]).is_file() and png_rep.get("valid"):
@@ -356,11 +364,11 @@ def audit_series(
                     "node_count": fp.get("expected_node_count"),
                     "layout_orientation": fp.get("layout_orientation") or style_cfg["layout_rules"]["default_orientation"],
                     "text_label_count": len(fp.get("preserve_labels") or []),
-                    "asset_instances": {},
+                    "asset_instances": brec.get("placed_asset_counts",{}) if not slot_errors else {},
                     "missing_labels": [],
                     "png_check": {"required": True, **png_rep},
                     "check_statuses": {
-                        "asset_placement": "unverified",
+                        "asset_placement": ("fail" if slot_errors else "pass") if exact_slots(fp) else "unverified",
                         "style_uniformity": "unverified",
                         "label_preservation": "unverified" if fp.get("preserve_labels") else "pass",
                         "protected_regions": "fail" if any(v["figure_id"] == fid for v in protected_layer_violations) else ("pass" if fp.get("protected_regions") else "unverified"),
@@ -788,12 +796,19 @@ def audit_series(
                     if ed.get("bidirectional"):
                         expected_dir_edges.append((v_e, u_e))
 
-        if expected_dir_edges and node_bboxes:
+        graph_stage = act in {"synthesize_new", "replace_figure"}
+        if graph_stage or expected_dir_edges:
             actual_dir_edges = _extract_output_directed_edges(root, cascaded, parent_map, bboxes, world_mats, node_bboxes)
             exp_e_cnt = Counter(expected_dir_edges)
             act_e_cnt = Counter(actual_dir_edges)
-            for pair_e, req_ec in exp_e_cnt.items():
-                if act_e_cnt.get(pair_e, 0) < req_ec:
+            # Compare multiplicities in both directions, including an explicitly empty graph.
+            # In imported SVGs the source detector may resolve only a subset of connectors.
+            pairs = set(exp_e_cnt)
+            if graph_stage:
+                pairs.update(act_e_cnt)
+            for pair_e in sorted(pairs):
+                req_ec = exp_e_cnt[pair_e]
+                if act_e_cnt[pair_e] != req_ec:
                     rev_present = act_e_cnt.get((pair_e[1], pair_e[0]), 0) > exp_e_cnt.get((pair_e[1], pair_e[0]), 0)
                     edge_direction_mismatches.append(
                         {
@@ -802,6 +817,7 @@ def audit_series(
                             "expected_count": req_ec,
                             "actual_count": act_e_cnt.get(pair_e, 0),
                             "reversed_detected": rev_present,
+                            "issue": "extra" if act_e_cnt[pair_e] > req_ec else "missing",
                         }
                     )
 
@@ -919,7 +935,7 @@ def audit_series(
                     "asset_placement": "fail" if fig_asset_fail else ("pass" if (use_counts_by_asset or fp.get("required_assets") or fp.get("nodes")) else "unverified"),
                     "style_uniformity": "fail" if fig_style_fail else "pass",
                     "label_preservation": "fail" if fig_missing_labels else ("pass" if (expected_label_multiset or explicit_pres_counter) else "unverified"),
-                    "edge_connectivity": "fail" if fig_edge_fail else ("pass" if expected_dir_edges else "unverified"),
+                    "edge_connectivity": "fail" if fig_edge_fail else ("pass" if expected_dir_edges or (graph_stage and fp.get("_explicit_edges")) else "unverified"),
                     "node_count": "unverified" if (expected_node_cnt is None or act in {"unify_raster", "hybrid_image_edit"}) else ("fail" if any(m["figure_id"] == fid for m in node_count_mismatches) else "pass"),
                     "protected_layers": "fail" if fig_prot_fail else ("pass" if (fev and fev.get("protected_layers")) else "unverified"),
                     "deliverable": "pass" if (not fp.get("render_png", True) or (png_report.get("valid") and png_report.get("non_blank"))) else "fail",

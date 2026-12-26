@@ -28,9 +28,9 @@ python3 -B "$T" inspect --case "$C" --work "$W" --output "$O"
 按案例编辑方案或用 `--patch /app/work/plan_patch.json` 传入修正。重点核对以下内容。
 
 - `figures` 按最终交付顺序列出所有图。用 `operation` 表示 keep、replace 或 add，替换时复用原位置，分清旧图和新素材。`output_svg`、`output_png`、`preview_dpi` 按指定值填写。
-- 原 SVG 优先用 `unify_existing` 保留可编辑结构。新增和重建图用 `synthesize_new` 或 `replace_figure`。对每个节点明确 id、label、sublabel、role、asset_id、asset_count，逐条录入有向边、可逆关系、边标签、实虚线。仅在确认是连续链时启用 `auto_chain`。写明 `layout_orientation` 和 grid_cols。
+- 原 SVG 优先用 `unify_existing` 保留可编辑结构。新增和重建图用 `synthesize_new` 或 `replace_figure`。对每个节点明确 id、label、sublabel、role、asset_id、asset_count，逐条录入有向边、可逆关系、边标签、实虚线。分组之间没有连线时写 `edges: []` 或 `auto_chain: false`，仅在确认是连续链时启用 `auto_chain: true`。未给关系时回查原图，勿按排列顺序猜测。节点编号、浓度、时间和标签中的 0 必须保留。每个箭头都要逐一核对起点、终点、方向、数量及反应条件。写明 `layout_orientation` 和 grid_cols。
 - `required_assets` 的数量和 node_id 要与各节点一致，0 表示禁止放置。系列通用规则和阶段覆盖分别放到 `object_asset_bindings`、`stage_object_bindings`。给定的精确图标不可用近似图标代替。
-- 栅格图用 `hybrid_image_edit` 与 `use_image_gen: true`。锁定 `protected_regions` 中的数据曲线、显微照片和标尺，按原图像素给出 x、y、width、height。用 `text_free_zones` 留出文字区域，`placement_slots` 留出素材位置，`overlay_labels` 用于可编辑原文标注。仅在允许纯位图时选择 `pure_png`。
+- 栅格图用 `hybrid_image_edit` 与 `use_image_gen: true`。锁定 `protected_regions` 中的数据曲线、显微照片和标尺，按原图像素给出 x、y、width、height。用 `text_free_zones` 留出文字区域，`placement_slots` 留出素材位置，`overlay_labels` 用于可编辑原文标注。仅在允许纯位图时选择 `pure_png`。此时要求模型保留所有原文，为需要逐一放置的图标留白。每个精确图标各写一个 `placement_slots` 条目，列明 slot_id、asset_id、node_id、x、y、width、height。位置不得相互覆盖或压住数据、标尺、文字区。需由模型画入的普通对象另设 `require_model_ink: true`，人工核对其科学语义。交付前放大检查图标边界、背景色及数量。
 - 可编辑矢量图需要模型生成新素材时，选取**真实需要且允许重绘**的一个可复用角色，将其 asset_id 写进方案顶层的 `regenerate_role_masters` 列表，并让对应的节点引用这个 ID。所有同类节点共享同一份经核验的母版。严禁生成原始实验数据或用整图栅格覆盖原 SVG。
 - 题目要求实际使用模型时将顶层 `require_image_gen` 设为 true。若对指定图另有要求，也在对应图条目设为 true。
 

@@ -4,6 +4,18 @@ A reusable, deterministic Skill and Python toolkit for **G01 — 系列图的素
 
 ---
 
+## 科学关系与纯位图复核
+
+在作品根目录执行 `python -B examples/check_topology.py`，核对数值 0、未声明的关系、可逆箭头与多余的边。仅确认一条顺序链时使用 `auto_chain: true`。已知两个组互相独立时写 `edges: []`。
+
+执行 `python -B examples/check_png.py` 可复现图标放置与读回。选用 `pure_png` 且要求精确复用时，按实际原图像素给每个图标预留一处空位，如下例。检查生成的底图确实留白，避免与原有图标叠加。
+
+```json
+{"placement_slots":[{"slot_id":"s1","asset_id":"module","node_id":"B","x":120,"y":48,"width":64,"height":64}]}
+```
+
+`scripts/raster_slots.py` 将目录内已确认的图标按比例置入指定矩形，保留原图像素尺寸，写入指定的预览分辨率。实际坐标与区域像素摘要留在 node_bindings。若对照的锁定区与图标、文字区相交，先重排再交付。像素复查可发现交付后图标被改动，不能替代对模型所画文字和科学内容的逐图核查。
+
 ## 1. Package Layout (Pure UTF-8 Text Package)
 
 ```text
