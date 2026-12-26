@@ -33,10 +33,19 @@ python -B examples/check_variants.py . ../s06-check-units
 python -B examples/check_duplicate.py . ../s06-check-duplicates
 ```
 
-EPS 采用文件结构和绘图指令核验，没有外部渲染结果。原图集中使用外置标签、非标准字体、嵌入低像素图或复杂透明遮罩时应额外人工复核。
+运行时仅依赖预装的 Python 库。开发复核另用独立程序渲染了合成样例，详见 [验证说明](SUBMISSION.md)。原图集中使用外置标签、非标准字体、嵌入低像素图或复杂透明遮罩时应额外人工复核。
 
-## Extra file checks
+## 专项复测
 
-Run `python -B examples/check_blends.py` for a standalone PDF export and `python -B examples/check_eps_pixels.py` for five EPS pixel and resolution checks. The latter reads the image payload and transform in Matplotlib EPS output. Nothing in the tests needs a network connection.
+在包根目录执行以下独立脚本。它们只使用本地合成图稿。高分辨率 TIFF 用例需要较多内存。
 
-Run `python -B examples/check_native_pdf.py` to check native raster pixels, scalar and per-pixel alpha, vector strokes, text and reported DPI in PDF outputs. The PDF and EPS adapters use scoped image handling on the current renderer. The original draw methods are restored after the save operation.
+```bash
+python -B examples/check_blends.py
+python -B examples/check_eps_pixels.py
+python -B examples/check_native_pdf.py
+python -B examples/check_tiff_limits.py
+python -B examples/check_page_edges.py
+python -B examples/check_measured.py
+```
+
+前三组检查透明颜色、EPS 位图变换、PDF 原始像素与矢量描边。后三组检查 TIFF 的无损压缩与体积上限、页边图文，以及成品实测值与报告的一致性。部分测试故意构造无法满足的要求或损坏的文件副本，预期结果为预检拒绝。外部排版软件或渲染程序仅用于开发时的额外抽查，运行上述命令不需要安装。

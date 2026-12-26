@@ -2,6 +2,21 @@
 """Self-contained exporter. Edit scripts/ sources and run scripts/build_entry.py to rebuild."""
 from __future__ import annotations
 
+if __name__ == '__main__':
+    # Headless Linux runners can mount both HOME and the entire input tree read-only.
+    import os, sys, tempfile, atexit
+    sys.dont_write_bytecode = True
+    os.environ['MPLBACKEND'] = 'Agg'
+    _cache_path = os.environ.get('MPLCONFIGDIR')
+    if not _cache_path or not os.path.isdir(_cache_path) or not os.access(_cache_path, os.W_OK | os.X_OK):
+        _artwork_cache = tempfile.TemporaryDirectory(prefix='artwork-')
+        atexit.register(_artwork_cache.cleanup)
+        os.environ['MPLCONFIGDIR'] = _artwork_cache.name
+        os.environ['XDG_CACHE_HOME'] = _artwork_cache.name
+    if hasattr(sys.stdout, 'reconfigure') and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
+
+
 # ===== spec_parser =====
 """Flexible normalization and unit conversion for scientific artwork specification JSON."""
 
@@ -1265,7 +1280,7 @@ def build_font_fallback_chain(requested_families: list[str]) -> tuple[list[str],
     _add("DejaVu Sans")
     _add("STIXGeneral")
 
-    # Append CJK fallback fonts so Chinese/Japanese/fullwidth symbols never hit LastResort
+    # Use CJK fallback faces where available. Coverage depends on installed glyphs.
     cjk_added: list[str] = []
     # Prefer a regular text face over a thin-only variable font.
     regular = {x.name for x in fm.fontManager.ttflist if str(x.weight).lower() in {"normal", "regular", "400", "book"}}
@@ -1586,10 +1601,95 @@ def resize_and_fit_exact_canvas(
     fig.set_size_inches(canvas_w, canvas_h, forward=True)
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
-    tb0 = fig.get_tightbbox(renderer)
-
     margin_in = min(3.0 / PT_PER_INCH, 0.04 * min(canvas_w, canvas_h))
     tol_in = 0.5 / PT_PER_INCH
+
+
+    # get_tightbbox skips artists explicitly excluded from automatic layout.
+    # They are still drawn, notably panel letters, annotations and outer legends.
+    from matplotlib.transforms import Bbox
+    legends = [leg for leg in fig.findobj(mlegend.Legend) if leg.get_visible()]
+    loose_text = [t for ax in fig.axes if ax.get_visible() for t in ax.texts
+                  if t.get_visible() and (not t.get_in_layout() or t.get_bbox_patch() is not None)]
+    loose_text += [t for t in fig.texts if t.get_visible() and not t.get_in_layout()]
+    reserved = [0., 0., 0., 0.]
+
+    def _positive_box(artist):
+        if artist is None or not artist.get_visible():
+            return None
+        try:
+            bb = artist.get_tightbbox(renderer)
+            # A clipped-out Matplotlib Annotation returns the unit-box sentinel.
+            if isinstance(artist, mtext.Annotation) and bb is not None and tuple(bb.extents) == (0, 0, 1, 1):
+                return None
+            if bb is not None and bb.width > 0 and bb.height > 0 and np.isfinite(bb.extents).all():
+                return bb
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            pass
+        return None
+
+    def _outer_legends():
+        # Figure anchors are independent of axes positions. Move only legends
+        # crossing the page boundary, then keep the axes clear of their band.
+        reserved[:] = [0.] * 4
+        for leg in fig.legends:
+            box = _positive_box(leg)
+            if box is None:
+                continue
+            w, h = fig.bbox.width, fig.bbox.height
+            pad = margin_in * fig.dpi
+            delta = [pad-box.x0, box.x1-w+pad, pad-box.y0, box.y1-h+pad]
+            if max(delta) <= 1.e-4 and leg not in fixed_sides:
+                continue
+            side = fixed_sides.setdefault(leg, int(np.argmax(np.array(delta) /
+                                                [box.width, box.width, box.height, box.height])))
+            if box.width > w-2*pad or box.height > h-2*pad:
+                # A long legend can otherwise occupy the whole page.
+                scale = min((w-2*pad)/box.width, (h-2*pad)/box.height) * .94
+                for txt in [leg.get_title(), *leg.get_texts()]:
+                    if txt.get_fontsize() > floor_pt:
+                        txt.set_fontsize(max(floor_pt, txt.get_fontsize()*scale))
+                box = _positive_box(leg)
+                if box is None:
+                    continue
+                delta = [pad-box.x0, box.x1-w+pad, pad-box.y0, box.y1-h+pad]
+            dx = max(0.,delta[0])-max(0.,delta[1])
+            dy = max(0.,delta[2])-max(0.,delta[3])
+            if abs(dx)+abs(dy)>1.e-5:
+                newbox = leg.get_bbox_to_anchor().translated(dx,dy).transformed(fig.transFigure.inverted())
+                leg.set_bbox_to_anchor(newbox, transform=fig.transFigure)
+                box = _positive_box(leg)
+                if box is None:
+                    continue
+            clearance = [box.x1, w-box.x0, box.y1, h-box.y0][side] / fig.dpi
+            reserved[side] = max(reserved[side], clearance)
+
+    def _drawing_extent():
+        # Keep all distances in inches until returning the final transform.
+        full = fig.get_tightbbox(renderer)
+        extras = []
+        for entry in [*legends, *loose_text]:
+            bb = _positive_box(entry)
+            if bb is not None:
+                extras.append(bb)
+                if isinstance(entry,mtext.Text):
+                    patch = _positive_box(entry.get_bbox_patch())
+                    if patch is not None:
+                        extras.append(patch)
+        if any(reserved):
+            axes = [bb for a in fig.axes if a.get_visible()
+                    for bb in [a.get_tightbbox(renderer)] if bb is not None]
+            if axes:
+                ab = Bbox.union(axes)
+                left,right,bottom,top = [v * fig.dpi for v in reserved]
+                extras.append(Bbox.from_extents(ab.x0-left,ab.y0-bottom,ab.x1+right,ab.y1+top))
+        if extras:
+            other = Bbox.union(extras).transformed(fig.dpi_scale_trans.inverted())
+            full = Bbox.union([full,other]) if full is not None else other
+        return full
+
+    fixed_sides = {}
+    tb0 = _drawing_extent()
 
     def _overflow(tb: Any) -> tuple[float, float, float, float]:
         if tb is None:
@@ -1640,7 +1740,7 @@ def resize_and_fit_exact_canvas(
         if _fit_wide_texts_to_canvas():
             fig.canvas.draw()
             renderer = fig.canvas.get_renderer()
-            tb0 = fig.get_tightbbox(renderer)
+            tb0 = _drawing_extent()
             ol, or_, ob, ot = _overflow(tb0)
 
         # If figure was dramatically shrunk (e.g. 10x8 in -> 85x60 mm) and text overflows > 30% of canvas,
@@ -1656,14 +1756,16 @@ def resize_and_fit_exact_canvas(
                 font_scaled = round(scale_ratio, 4)
                 fig.canvas.draw()
                 renderer = fig.canvas.get_renderer()
-                tb0 = fig.get_tightbbox(renderer)
+                tb0 = _drawing_extent()
                 ol, or_, ob, ot = _overflow(tb0)
 
-        for step in range(6):
+        _outer_legends()
+        ol, or_, ob, ot = _overflow(_drawing_extent())
+        for step in range(8):
             if max(ol, or_, ob, ot) <= tol_in:
                 break
             iterations_run += 1
-            tb_cur = fig.get_tightbbox(renderer)
+            tb_cur = _drawing_extent()
             if tb_cur is None:
                 break
 
@@ -1740,7 +1842,12 @@ def resize_and_fit_exact_canvas(
                     elif by1 > canvas_h - margin_in:
                         dy = -((by1 - (canvas_h - margin_in)) / canvas_h)
                     if abs(dx) > 1e-4 or abs(dy) > 1e-4:
-                        ftxt.set_position((fx + dx, fy + dy))
+                        transform = ftxt.get_transform()
+                        old_px = transform.transform((fx, fy))
+                        offset = (dx * canvas_w * fig.dpi, dy * canvas_h * fig.dpi)
+                        pos = transform.inverted().transform(old_px + offset)
+                        if np.isfinite(pos).all():
+                            ftxt.set_position(tuple(pos))
                 except Exception:
                     pass
 
@@ -1773,12 +1880,13 @@ def resize_and_fit_exact_canvas(
             _fit_wide_texts_to_canvas()
             fig.canvas.draw()
             renderer = fig.canvas.get_renderer()
-            tb_after = fig.get_tightbbox(renderer)
+            _outer_legends()
+            tb_after = _drawing_extent()
             ol, or_, ob, ot = _overflow(tb_after)
 
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
-    tb_final = fig.get_tightbbox(renderer)
+    tb_final = _drawing_extent()
     ol_f, or_f, ob_f, ot_f = _overflow(tb_final)
 
     return {
@@ -1788,6 +1896,7 @@ def resize_and_fit_exact_canvas(
         "had_initial_overflow": had_initial_overflow,
         "layout_fit_iterations": iterations_run,
         "font_scale_applied": font_scaled,
+        "fitted_page_legends": len(fixed_sides),
         "tight_bbox_in": (
             [round(float(tb_final.x0), 5), round(float(tb_final.y0), 5), round(float(tb_final.x1), 5), round(float(tb_final.y1), 5)]
             if tb_final is not None
@@ -2092,18 +2201,34 @@ def _extract_plain_verifiable_segments(raw_label: str) -> list[str]:
 def collect_expected_figure_texts(fig: matplotlib.figure.Figure) -> list[str]:
     """Collect plain non-mathtext author label tokens (titles, axis labels, suptitles, legends) for survival checks."""
     raw_texts: list[str] = []
+    renderer = fig.canvas.get_renderer()
     for ftxt in fig.texts:
         if ftxt.get_visible() and ftxt.get_text().strip():
             raw_texts.append(ftxt.get_text().strip())
     for ax in fig.axes:
         if not ax.get_visible():
             continue
-        for cand in (ax.get_title(), ax.xaxis.get_label().get_text(), ax.yaxis.get_label().get_text()):
-            if cand and cand.strip():
-                raw_texts.append(cand.strip())
+        labels = [ax.title, ax._left_title, ax._right_title]
+        if ax.axison:
+            labels.extend(axis.get_label() for axis in [ax.xaxis, ax.yaxis] if axis.get_visible())
+        for index, label in enumerate([*labels, *ax.texts]):
+            if not label.get_visible() or not label.get_text().strip():
+                continue
+            # An intentionally clipped annotation outside the data range
+            # is not expected on the exported page.
+            if index >= len(labels):
+                try:
+                    bbox = label.get_tightbbox(renderer)
+                    if bbox is None or bbox.width <= 1 or bbox.height <= 1:
+                        continue
+                    if label.get_clip_on() and label.get_clip_box() is not None:
+                        continue
+                except (AttributeError, ValueError, RuntimeError):
+                    continue
+            raw_texts.append(label.get_text().strip())
     for leg in fig.findobj(mlegend.Legend):
         if leg.get_visible():
-            for ltxt in leg.get_texts():
+            for ltxt in [leg.get_title(), *leg.get_texts()]:
                 if ltxt.get_visible() and ltxt.get_text().strip():
                     raw_texts.append(ltxt.get_text().strip())
 
@@ -2935,81 +3060,100 @@ def _capture_missing_glyph_warnings(warn_list: list[warnings.WarningMessage]) ->
     return missing
 
 
+def _render_tiff_pixels(fig, spec, size, dpi):
+    """Draw once at final resolution, then convert bounded bands without resizing."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    width, height = size
+    old_canvas = fig.canvas
+    old_size, old_dpi = fig.get_size_inches(), fig.dpi
+    mode = {"CMYK": "CMYK", "Grayscale": "L"}.get(spec.color_mode, "RGB")
+    if spec.color_mode == "RGBA" and spec.allow_transparency is not False:
+        mode = "RGBA"
+    try:
+        canvas = FigureCanvasAgg(fig)
+        fig.set_dpi(dpi)
+        # Agg truncates floating point sizes. Keep the requested integer dimensions.
+        fig.set_size_inches((width + 1e-6) / dpi, (height + 1e-6) / dpi, forward=False)
+        canvas.draw()
+        pixels = canvas.buffer_rgba()
+        if tuple(pixels.shape[:2]) != (height, width):
+            raise ValueError("Unexpected Agg render dimensions. Refusing to resample the figure.")
+        # Pillow references the renderer memory, avoiding a full PNG encode/decode.
+        with Image.frombuffer("RGBA", size, pixels, "raw", "RGBA", 0, 1) as raster:
+            converted = Image.new(mode, size)
+            rows = max(1, min(height, 1_048_576 // width))
+            for top in range(0, height, rows):
+                band = raster.crop((0, top, width, min(height, top + rows)))
+                if mode != "RGBA" or not spec.transparent_background:
+                    if band.getchannel("A").getextrema() != (255, 255):
+                        white = Image.new("RGBA", band.size, "white")
+                        band = Image.alpha_composite(white, band)
+                    if mode != "RGBA":
+                        band = band.convert("RGB")
+                        if mode != "RGB":
+                            band = band.convert(mode)
+                converted.paste(band, (0, top))
+        return converted
+    finally:
+        fig.set_canvas(old_canvas)
+        fig.set_size_inches(old_size, forward=False)
+        fig.set_dpi(old_dpi)
+
+
+def _save_tiff_lossless(image, spec, output_path, dpi):
+    """Try lossless strip/predictor variants only when needed. Keep required codecs."""
+    codec = spec.tiff_compression
+    limit = spec.max_file_size_bytes
+    candidates = [(codec, {})]
+    if limit is not None and codec in ("tiff_lzw", "tiff_adobe_deflate"):
+        # Larger strips avoid frequent dictionary resets on large flat figures.
+        row_bytes = image.width * len(image.getbands())
+        strip = max(1, min(image.height, 1_048_576 // row_bytes))
+        candidates.extend([(codec, {278: strip}), (codec, {278: strip, 317: 2})])
+        if spec.compression_required_label is None and codec != "tiff_adobe_deflate":
+            candidates.extend([("tiff_adobe_deflate", {278: strip}),
+                               ("tiff_adobe_deflate", {278: strip, 317: 2})])
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    best = None
+    with tempfile.TemporaryDirectory(prefix=".tiff_", dir=str(output_path.parent)) as scratch:
+        for i, (compression, tags) in enumerate(candidates):
+            candidate = Path(scratch) / f"image_{i}.tif"
+            try:
+                image.save(candidate, format="TIFF", dpi=(dpi, dpi),
+                           compression=compression, tiffinfo=tags)
+                count = candidate.stat().st_size
+                if count <= 0:
+                    raise OSError("Empty TIFF encoder output")
+            except (OSError, ValueError, TypeError, RuntimeError):
+                if best is None:
+                    raise
+                # Older libtiff builds may not support the optional predictor.
+                continue
+            if best is None or count < best[0]:
+                best = (count, candidate, compression)
+            if limit is None or count <= limit:
+                break
+        os.replace(best[1], output_path)
+    return best[2]
+
+
 def export_tiff(
     fig: matplotlib.figure.Figure,
     spec: ArtworkSpec,
     output_path: Path,
 ) -> dict[str, Any]:
     dpi = float(spec.dpi)
-    w_in, h_in = [float(x) for x in fig.get_size_inches()]
-    target_px_w = max(1, int(round(w_in * dpi)))
-    target_px_h = max(1, int(round(h_in * dpi)))
-
-    # Ensure Agg produces the exact rounded integer pixel dimensions without truncation drift
-    fig.set_size_inches((target_px_w + 1e-6) / dpi, (target_px_h + 1e-6) / dpi, forward=True)
-
-    keep_alpha = (spec.color_mode == "RGBA") and (spec.allow_transparency is not False)
-    png_buf = io.BytesIO()
+    size = tuple(max(1, round(float(v) * dpi)) for v in fig.get_size_inches())
     with warnings.catch_warnings(record=True) as ws:
         warnings.simplefilter("always")
-        fig.savefig(
-            png_buf,
-            format="png",
-            dpi=dpi,
-            bbox_inches=None,
-            pad_inches=0.0,
-            transparent=bool(spec.transparent_background and keep_alpha),
-            facecolor=fig.get_facecolor() if not (spec.transparent_background and keep_alpha) else "none",
-        )
-    glyph_warnings = _capture_missing_glyph_warnings(ws)
-
-    png_buf.seek(0)
-    im = Image.open(png_buf)
-    im.load()
-
-    if im.size != (target_px_w, target_px_h):
-        im = im.resize((target_px_w, target_px_h), resample=Image.Resampling.LANCZOS)
-
-    if keep_alpha:
-        out_im = im.convert("RGBA")
-        if not spec.transparent_background:
-            white = Image.new("RGBA", out_im.size, (255, 255, 255, 255))
-            out_im = Image.alpha_composite(white, out_im)
-    else:
-        rgba = im.convert("RGBA")
-        white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-        rgb = Image.alpha_composite(white, rgba).convert("RGB")
-        if spec.color_mode == "CMYK":
-            out_im = rgb.convert("CMYK")
-        elif spec.color_mode == "Grayscale":
-            out_im = rgb.convert("L")
-        else:
-            out_im = rgb
-
-    comp_used = spec.tiff_compression
-    tbuf = io.BytesIO()
-    out_im.save(tbuf, format="TIFF", dpi=(dpi, dpi), compression=comp_used)
-    tiff_bytes = tbuf.getvalue()
-
-    # If max_file_size_bytes is exceeded and compression wasn't explicitly locked, try deflate lossless compression
-    if (
-        spec.max_file_size_bytes is not None
-        and len(tiff_bytes) > spec.max_file_size_bytes
-        and spec.compression_required_label is None
-        and comp_used != "tiff_adobe_deflate"
-    ):
-        alt_buf = io.BytesIO()
-        out_im.save(alt_buf, format="TIFF", dpi=(dpi, dpi), compression="tiff_adobe_deflate")
-        if len(alt_buf.getvalue()) < len(tiff_bytes):
-            tiff_bytes = alt_buf.getvalue()
-            comp_used = "tiff_adobe_deflate"
-
-    _atomic_write_bytes(output_path, tiff_bytes)
+        with _render_tiff_pixels(fig, spec, size, dpi) as image:
+            comp_used = _save_tiff_lossless(image, spec, output_path, dpi)
     return {
         "format": "TIFF",
-        "target_pixels": [target_px_w, target_px_h],
+        "target_pixels": list(size),
         "compression_used": comp_used,
-        "missing_glyph_warnings": glyph_warnings,
+        "missing_glyph_warnings": _capture_missing_glyph_warnings(ws),
         "all_export_warnings": [str(w.message) for w in ws],
     }
 
@@ -3257,8 +3401,121 @@ def _rgb_hex_to_gray_hex(hex_str: str) -> str:
     return "\n".join(lines)
 
 
+def _repair_eps_glyph_names(txt, fig):
+    """Relink synthetic FreeType names to the actual Type 42 subset by Unicode.
+
+    Some TrueType fonts have no PostScript names. FreeType then emits
+    uniXXXXXXXX based on the original glyph index; a subset may use other
+    names and indices. Never guess a character from the numeric suffix.
+    """
+    prolog, end, body = txt.partition("%%EndProlog")
+    if not end or "/sfnts" not in prolog or "glyphshow" not in body:
+        return txt
+    from matplotlib.ft2font import FT2Font
+    from matplotlib import font_manager, text
+    sources, resolved = {}, set()
+    if not re.search(r"/uni[0-9a-fA-F]{8}\s+glyphshow", body):
+        return txt
+    for label in fig.findobj(text.Text):
+        fp = label.get_fontproperties()
+        for family in fp.get_family():
+            key = (family, fp.get_file(), fp.get_style(), fp.get_weight(), fp.get_stretch())
+            if key in resolved:
+                continue
+            resolved.add(key)
+            try:
+                single = fp.copy()
+                single.set_family([family])
+                path = font_manager.findfont(single, fallback_to_default=False)
+                if path not in sources:
+                    sources[path] = font_manager.get_font(path)
+            except (ValueError, OSError, RuntimeError):
+                continue
+    maps = {}
+    for part in prolog.split("definefont"):
+        fontname = re.search(r"/FontName\s+/([^\s/]+)\s+def\b", part)
+        if not fontname or "/CharStrings" not in part or "/sfnts" not in part:
+            continue
+        selected = fontname[1]
+        cs = part.partition("/CharStrings")[2].partition("/sfnts")[0]
+        by_id = {int(i): n for n,i in re.findall(r"/([^\s/]+)\s+(\d+)\s+def\b", cs)
+                 if int(i) and n != ".notdef"}
+        if not by_id:
+            continue
+        names = set(by_id.values())
+        source = next((f for f in sources.values() if f.postscript_name in
+                       (selected, re.sub(r"-\d+$", "", selected))), None)
+        if source is None:
+            continue
+        sf = part.partition("/sfnts")[2].partition("]")[0]
+        chunks = re.findall(r"<([0-9a-fA-F\s]+)>", sf)
+        if not chunks:
+            continue
+        try:
+            buffers = [bytes.fromhex(q) for q in chunks]
+            # PostScript Type 42 marks the end of each sfnts chunk with a zero.
+            stream = b"".join(x[:-1] if x.endswith(b"\0") else x for x in buffers)
+            embedded = FT2Font(io.BytesIO(stream))
+            if embedded.postscript_name != source.postscript_name:
+                continue
+            cmap = embedded.get_charmap()
+        except (OSError, ValueError, RuntimeError):
+            continue
+        remap = {}
+        for code, subset_index in cmap.items():
+            ref = by_id.get(subset_index)
+            orig = source.get_char_index(code)
+            if not ref or not orig:
+                continue
+            key = source.get_glyph_name(orig)
+            if key not in names and key != ".notdef":
+                if key in remap and remap[key] != ref:
+                    remap[key] = None
+                else:
+                    remap[key] = ref
+        if remap:
+            maps[selected] = remap
+    if not maps:
+        return txt
+    active, stack = "", []
+    def apply(match):
+        nonlocal active
+        font, glyph, op = match.groups()
+        if font:
+            active = font
+        elif glyph:
+            alias = maps.get(active, {}).get(glyph)
+            if alias:
+                return "/" + alias + " glyphshow"
+        elif op == "gsave":
+            stack.append(active)
+        elif stack:
+            active = stack.pop()
+        return match[0]
+    pattern = (r"/([^\s/]+)\s+(?:[+-]?[\d.]+\s+selectfont|findfont)\b|"
+               r"/([^\s/]+)\s+glyphshow\b|(?<![/\w])(gsave|grestore)\b")
+    return prolog + end + re.sub(pattern, apply, body)
+
+
 def _postprocess_eps_bytes(eps_bytes: bytes, fig: matplotlib.figure.Figure, spec: ArtworkSpec) -> bytes:
     txt = eps_bytes.decode("latin1")
+    # Matplotlib's older ttconv writes a conditional TrueDict-based Type 3
+    # emulator after a real Type 42 font. In embed mode require the native font,
+    # never the obsolete fallback. Limit removal to that exact compatibility block.
+    if spec.ps_fonttype == 42 and "systemdict/resourcestatus known" in txt:
+        header, sep, body = txt.partition("%%EndProlog")
+        def native_only(m):
+            compat = m[0]
+            if all(tag in compat for tag in ("/TrueDict where", "/FontType 3 def",
+                    "/TrueState", "/BuildGlyph", "/BuildChar", "TrueState render")):
+                return ""
+            return compat
+        if sep and "/sfnts" in header and "/FontType 42 def" in header:
+            header = re.sub(r"systemdict/resourcestatus known\s+\{42 /FontType resourcestatus"
+                            r"(?:(?!definefont).){0,2500}?\}if\s*(?=FontName currentdict end definefont)",
+                            native_only, header, flags=re.S)
+            txt = header + sep + body
+    txt = _repair_eps_glyph_names(txt, fig)
 
     # Ensure exact BoundingBox and HiResBoundingBox matching target physical points
     w_in, h_in = [float(x) for x in fig.get_size_inches()]
@@ -3471,6 +3728,7 @@ Strict Honesty Rules enforced:
 
 
 import platform
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -3490,38 +3748,178 @@ TIFF_COMPRESSION_TAG_MAP = {
 }
 
 
-def _scan_raster_completeness(rgb_arr: np.ndarray, layout_prep: dict[str, Any] | None = None) -> dict[str, Any]:
+def _eps_font_coverage(text):
+    """Resolve actual Matplotlib Type 42 glyphshow names against the selected subset."""
+    prolog, delim, body = text.partition("%%EndProlog")
+    if not delim:
+        return {"ok": False, "shown": 0, "missing": ["no font prolog"]}
+    fonts = {}
+    for part in prolog.split("definefont"):
+        name = re.search(r"/FontName\s+/([^\s]+)\s+def\b", part)
+        if not name or "/sfnts" not in part or not re.search(r"/FontType\s+42\s+def\b", part):
+            continue
+        mapping = part.partition("/CharStrings")[2].partition("/sfnts")[0]
+        glyphs = {g for g, index in re.findall(r"/([^\s/]+)\s+(\d+)\s+def\b", mapping)
+                  if int(index) > 0 and g != ".notdef"}
+        if glyphs:
+            fonts[name[1]] = glyphs
+    current, stack, bad, shown = "", [], set(), 0
+    operations = re.compile(
+        r"/([^\s/]+)\s+(?:[+-]?[\d.]+\s+selectfont|findfont)\b|"
+        r"/([^\s/]+)\s+glyphshow\b|(?<![/\w])(gsave|grestore)\b"
+    )
+    for token in operations.finditer(body):
+        font, glyph, state = token.groups()
+        if font:
+            current = font
+        elif glyph:
+            shown += 1
+            if glyph not in fonts.get(current, ()):
+                bad.add(f"{current}/{glyph}")
+        elif state == "gsave":
+            stack.append(current)
+        elif stack:
+            current = stack.pop()
+    return {"ok": bool(shown and fonts and not bad), "shown": shown,
+            "missing_count": len(bad), "missing": sorted(bad)[:6]}
+
+
+def _pypdf_journal_evidence(path):
+    """Read actual page streams on hosts without a working MuPDF extension.
+
+    Limit this path to the emitted Matplotlib subset. Inspect nested forms and bitmap
+    placements, keeping the transform, font resources and stroke width local to each.
+    """
+    import math
+    from pypdf import PdfReader
+    from pypdf.generic import ContentStream
+
+    reader = PdfReader(str(path))
+    if reader.is_encrypted or not reader.pages:
+        raise ValueError("No accessible PDF page")
+    page = reader.pages[0]
+    fonts, bad_fonts, type3, corrupt, widths, placements, dpis = [], [], [], [], [], [], []
+    colors = set()
+    vectors = 0
+    alpha = False
+
+    def deref(value):
+        return value.get_object() if hasattr(value, "get_object") else value
+
+    def walk(stream, resources, transform, width, depth):
+        nonlocal alpha, vectors
+        if depth > 18:
+            raise ValueError("Nested form depth exceeds journal preflight limit")
+        resources = deref(resources) or {}
+        for font in deref(resources.get("/Font", {})).values():
+            font = deref(font)
+            name = str(font.get("/BaseFont", "/Unknown")).lstrip("/")
+            fonts.append(name)
+            if font.get("/Subtype") == "/Type3":
+                type3.append(name)
+            leaves = deref(font.get("/DescendantFonts", [font]))
+            for child in leaves:
+                desc = deref(deref(child).get("/FontDescriptor", {}))
+                embedded = any(key in desc and deref(desc[key]).get_data()
+                               for key in ("/FontFile", "/FontFile2", "/FontFile3"))
+                if not embedded:
+                    bad_fonts.append(name)
+        stack = []
+        content = stream if hasattr(stream, "operations") else ContentStream(stream, reader)
+        for args, op in content.operations:
+            a,b,c,d = transform
+            if op == b"q":
+                stack.append((transform, width))
+            elif op == b"Q" and stack:
+                transform, width = stack.pop()
+            elif op == b"w":
+                width = float(args[0])
+            elif op == b"cm":
+                e,f,g,h = map(float,args[:4])
+                transform = a*e+c*f, b*e+d*f, a*g+c*h, b*g+d*h
+            elif op in {b"S",b"s",b"B",b"B*",b"b",b"b*",b"f",b"F",b"f*"}:
+                vectors += 1
+                if op not in {b"f",b"F",b"f*"}:
+                    widths.append(width * min(math.hypot(a,b),math.hypot(c,d)))
+            elif op == b"gs":
+                gs = deref(deref(resources.get("/ExtGState",{})).get(args[0],{}))
+                alpha |= (any(float(gs.get(k,1)) < 1.0 for k in ("/ca","/CA")) or
+                          str(gs.get("/SMask","/None")) != "/None")
+            elif op in {b"rg",b"RG",b"k",b"K",b"g",b"G"}:
+                colors.add(op.decode("ascii"))
+            elif op == b"Do":
+                obj = deref(deref(resources.get("/XObject",{})).get(args[0]))
+                if obj is None:
+                    corrupt.append(str(args[0]))
+                elif obj.get("/Subtype") == "/Form":
+                    e,f,g,h = map(float,obj.get("/Matrix",[1,0,0,1,0,0])[:4])
+                    walk(obj,obj.get("/Resources",resources),(a*e+c*f,b*e+d*f,a*g+c*h,b*g+d*h),width,depth+1)
+                elif obj.get("/Subtype") == "/Image":
+                    w,h = int(obj["/Width"]), int(obj["/Height"])
+                    sx,sy = math.hypot(a,b),math.hypot(c,d)
+                    if min(sx,sy)<=0 or not obj.get_data():
+                        corrupt.append(str(args[0]))
+                        continue
+                    alpha |= "/SMask" in obj or "/Mask" in obj
+                    dx,dy = 72*w/sx,72*h/sy
+                    dpis.append(min(dx,dy))
+                    placements.append(dict(pixels=[w,h],effective_dpi=[dx,dy],
+                        colorspace=str(obj.get("/ColorSpace","/Unknown")).lstrip("/"),
+                        has_smask="/SMask" in obj,stream_decodable=True))
+    walk(page.get_contents(),page.get("/Resources",{}),(1.,0.,0.,1.),1.,0)
+    return dict(readable=not corrupt,tools_used=["pypdf stream and resource inspection"],
+        page_count=len(reader.pages),mediabox_pt=[float(page.cropbox.width),float(page.cropbox.height)],
+        font_names=fonts,type3_fonts=type3,unembedded_fonts=bad_fonts,
+        lastresort_fonts=[n for n in fonts if "lastresort" in n.lower()],
+        extracted_text=page.extract_text() or "",vector_path_count=vectors,stroked_widths=widths,
+        full_content=" ".join(sorted(colors)),xobj_details=placements,xobj_dpis=dpis,
+        corrupt_xobjects=corrupt,non_opaque_alpha=alpha,rgb_arr=None)
+
+
+def _scan_raster_completeness(rgb_arr: np.ndarray | Image.Image, layout_prep: dict[str, Any] | None = None) -> dict[str, Any]:
     """Check rendered RGB pixel array for non-blank content and true outer-perimeter clipping."""
-    h, w = rgb_arr.shape[:2]
+    is_image = isinstance(rgb_arr, Image.Image)
+    w,h = rgb_arr.size if is_image else rgb_arr.shape[:2][::-1]
     if h < 4 or w < 4:
         return {"non_blank": False, "edge_clipped": True, "ink_ratio": 0.0, "border_ink_ratio": 1.0}
 
-    corners = np.concatenate(
-        [
-            rgb_arr[:3, :3].reshape(-1, 3),
-            rgb_arr[:3, -3:].reshape(-1, 3),
-            rgb_arr[-3:, :3].reshape(-1, 3),
-            rgb_arr[-3:, -3:].reshape(-1, 3),
-        ],
-        axis=0,
-    )
-    bg = np.median(corners, axis=0)
-
-    # Bounded scratch memory for full-page 1200 dpi TIFFs.
-    ink_mask = np.empty((h,w),dtype=bool)
-    bg = bg.astype(np.float32)
-    for start in range(0,h,128):
-        chunk = rgb_arr[start:start+128].astype(np.float32)
-        chunk -= bg
-        np.abs(chunk,out=chunk)
-        ink_mask[start:start+128] = np.max(chunk,axis=2) > 22.0
-    ink_ratio = float(np.mean(ink_mask))
+    def band(top, bottom):
+        if not is_image:
+            return rgb_arr[top:bottom]
+        strip = rgb_arr.crop((0,top,w,bottom))
+        if "A" in strip.getbands():
+            rgba = strip.convert("RGBA")
+            strip = Image.alpha_composite(Image.new("RGBA",rgba.size,"white"),rgba)
+        if strip.mode != "RGB":
+            strip = strip.convert("RGB")
+        return np.asarray(strip)
+    first,last = band(0,3),band(h-3,h)
+    corners = np.concatenate([chunk[:,offset].reshape(-1,3) for chunk in (first,last)
+                              for offset in (slice(0,3),slice(-3,None))])
+    bg = np.median(corners,axis=0)
+    # Scan every pixel, but avoid full-canvas RGB copies or a bitmap-sized mask.
+    low,high = np.ceil(bg-22).astype(int), np.floor(bg+22).astype(int)
+    top_ink=bot_ink=left_ink=right_ink=pixels=0
+    step = max(1,min(128,1_000_000//w))
+    for start in range(0,h,step):
+        stop=min(start+step,h)
+        chunk=band(start,stop)
+        ink=np.zeros((stop-start,w),dtype=bool)
+        for channel in range(3):
+            if low[channel]>0:
+                ink |= chunk[:,:,channel] < int(low[channel])
+            if high[channel]<255:
+                ink |= chunk[:,:,channel] > int(high[channel])
+        if start==0:
+            top_ink=int(np.count_nonzero(ink[0]))
+        if stop==h:
+            bot_ink=int(np.count_nonzero(ink[-1]))
+        left_ink+=int(np.count_nonzero(ink[:,0]))
+        right_ink+=int(np.count_nonzero(ink[:,-1]))
+        pixels+=int(np.count_nonzero(ink))
+    ink_ratio = pixels/(w*h)
     non_blank = ink_ratio > 0.0002
 
-    top_ink = int(np.sum(ink_mask[0, :]))
-    bot_ink = int(np.sum(ink_mask[-1, :]))
-    left_ink = int(np.sum(ink_mask[:, 0]))
-    right_ink = int(np.sum(ink_mask[:, -1]))
     total_border_px = 2 * (w + h)
     border_ink_px = top_ink + bot_ink + left_ink + right_ink
     border_ink_ratio = border_ink_px / max(1, total_border_px)
@@ -3728,7 +4126,8 @@ def inspect_tiff_file(
     checks: dict[str, dict[str, Any]] = {}
     tools_used = [f"Pillow-{Image.__version__}"]
 
-    raw_head = output_path.read_bytes()[:4]
+    with output_path.open("rb") as stream:
+        raw_head = stream.read(4)
     magic_ok = raw_head in (b"II*\x00", b"MM\x00*")
 
     readable = False
@@ -3753,15 +4152,12 @@ def inspect_tiff_file(
             alpha_range = None
             transparent_border = False
             if "A" in pil_mode:
-                rgba_im = im.convert("RGBA")
-                alpha = rgba_im.getchannel("A")
+                alpha = im.getchannel("A")
                 alpha_range = list(alpha.getextrema())
                 transparent_border = any(alpha.getpixel(pt) == 0 for pt in
                     ((0,0),(0,px_h-1),(px_w-1,0),(px_w-1,px_h-1)))
-                white_bg = Image.new("RGBA", rgba_im.size, (255, 255, 255, 255))
-                rgb_arr = np.asarray(Image.alpha_composite(white_bg, rgba_im).convert("RGB"))
-            else:
-                rgb_arr = np.asarray(im.convert("RGB"))
+                alpha.close()
+            vis = _scan_raster_completeness(im, provenance.get("layout_preparation"))
         readable = bool(magic_ok and (fmt_meas == "TIFF"))
     except Exception as exc:
         read_err = str(exc)
@@ -3927,7 +4323,6 @@ def inspect_tiff_file(
 
     checks["file_size"] = _check_file_size(output_path, spec)
 
-    vis = _scan_raster_completeness(rgb_arr, provenance.get("layout_preparation"))
     checks["visual_completeness"] = {
         "required": {"non_blank": True, "edge_clipped": False},
         "measured": vis,
@@ -4071,8 +4466,8 @@ def _populate_pdf_checks_from_evidence(
     }
 
     if spec.min_linewidth_pt is not None:
-        min_meas_lw = round(min(stroked_widths), 4) if stroked_widths else None
-        lw_ok = min_meas_lw is not None and min_meas_lw + 0.015 >= spec.min_linewidth_pt
+        min_meas_lw = round(min(stroked_widths), 6) if stroked_widths else None
+        lw_ok = min_meas_lw is not None and min_meas_lw + 1e-6 >= spec.min_linewidth_pt
         checks["min_linewidth_pt"] = {
             "required": spec.min_linewidth_pt,
             "measured": min_meas_lw,
@@ -4198,13 +4593,17 @@ def inspect_pdf_file(
     export_info: dict[str, Any],
     provenance: dict[str, Any],
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    raw_head = output_path.read_bytes()[:5]
+    with output_path.open("rb") as stream:
+        raw_head = stream.read(5)
     if raw_head != b"%PDF-":
         return {"file_readable": {"required": True, "measured": "invalid_pdf_magic_header", "pass": False}}, ["PDF-Header-Check"]
 
     pymupdf_mod, pymupdf_label = get_pymupdf_module()
     if pymupdf_mod is None:
-        fb = inspect_pdf_without_pymupdf(output_path)
+        try:
+            fb = _pypdf_journal_evidence(output_path)
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError):
+            fb = inspect_pdf_without_pymupdf(output_path)
         tools_used = fb.get("tools_used", ["Python-PDF-Xref-Stream-Inspector"])
         if not fb.get("readable", False) and "mediabox_pt" not in fb:
             return {
@@ -4244,7 +4643,7 @@ def inspect_pdf_file(
 
     tools_used = [pymupdf_label or "PyMuPDF"]
     try:
-        doc = pymupdf_mod.open(output_path)
+        doc = pymupdf_mod.open(str(output_path))
     except Exception as exc:
         return {"file_readable": {"required": True, "measured": f"open_failed: {exc}", "pass": False}}, tools_used
 
@@ -4259,7 +4658,10 @@ def inspect_pdf_file(
             }, tools_used
 
         page = doc[0]
-        pix = page.get_pixmap(dpi=200, alpha=False)
+        try:
+            pix = page.get_pixmap(dpi=200, alpha=False)
+        except TypeError:
+            pix = page.get_pixmap(matrix=pymupdf_mod.Matrix(200/72,200/72),alpha=False)
         rgb_arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
         rect = page.rect
 
@@ -4284,7 +4686,7 @@ def inspect_pdf_file(
         stroked_widths = [
             float(d["width"])
             for d in drawings
-            if d.get("width") is not None and float(d["width"]) > 1e-4 and d.get("color") is not None
+            if d.get("type") in ("s","fs") and d.get("width") is not None and d.get("color") is not None
         ]
 
         xobj_dpis: list[float] = []
@@ -4302,10 +4704,14 @@ def inspect_pdf_file(
             except Exception as exc:
                 decode_ok = False
                 corrupt_xobjects.append(f"xref={xref}: {exc}")
-            rects = page.get_image_rects(xref)
-            for r in rects:
-                rw_in = float(r.width) / PT_PER_INCH
-                rh_in = float(r.height) / PT_PER_INCH
+            try:
+                placements = page.get_image_rects(xref, transform=True)
+            except TypeError:
+                placements = [(r,None) for r in page.get_image_rects(xref)]
+            for r,transform in placements:
+                # A rotated image's bounding rectangle is not its display scale.
+                rw_in = (math.hypot(transform[0],transform[1]) if transform is not None else float(r.width))/PT_PER_INCH
+                rh_in = (math.hypot(transform[2],transform[3]) if transform is not None else float(r.height))/PT_PER_INCH
                 if rw_in > 1e-4 and rh_in > 1e-4:
                     dx = iw / rw_in
                     dy = ih / rh_in
@@ -4337,7 +4743,7 @@ def inspect_pdf_file(
 
         clipped_spans: list[str] = []
         span_sizes: list[float] = []
-        tdict = page.get_text("dict")
+        tdict = page.get_text("dict",flags=0)
         for blk in tdict.get("blocks", []):
             for ln in blk.get("lines", []):
                 for sp in ln.get("spans", []):
@@ -4458,10 +4864,13 @@ def inspect_eps_file(
 
     req_embed_eps = bool(spec.embed_fonts_required) if spec.embed_fonts_required is not None else True
     text_expected = bool(provenance.get("expected_texts") or re.search(r"\b(?:show|glyphshow|xshow|yshow)\b",body))
+    coverage = _eps_font_coverage(txt)
     embedded_program = has_sfnts or bool(re.search(r"/(?:CharStrings|CharProcs)\b",prolog))
     embed_ok = (not req_embed_eps or embedded_program or (not font_names and not text_expected)) and (
         not spec.disallow_type3_fonts or type3_count == 0
     )
+    if req_embed_eps and text_expected:
+        embed_ok = embed_ok and coverage["ok"]
     checks["font_embedding"] = {
         "required": {"embedded_type42_truetype": req_embed_eps, "disallow_type3": spec.disallow_type3_fonts},
         "measured": {
@@ -4493,8 +4902,9 @@ def inspect_eps_file(
         "measured": {
             "missing_glyph_warnings": len(glyph_warns),
             "lastresort_fallback_fonts": lastresort,
+            "glyph_mapping": coverage,
         },
-        "pass": bool(len(glyph_warns) == 0 and len(lastresort) == 0),
+        "pass": bool(len(glyph_warns) == 0 and len(lastresort) == 0 and (not coverage["shown"] or coverage["ok"])),
     }
 
     # Vector operators in EPS body
@@ -4506,12 +4916,12 @@ def inspect_eps_file(
     }
 
     if spec.min_linewidth_pt is not None:
-        lws = [float(v) for v in re.findall(r"([0-9]*\.?[0-9]+)\s+setlinewidth\b", body) if float(v) > 1e-4]
-        min_lw = round(min(lws), 4) if lws else None
+        lws = [float(v) for v in re.findall(r"([0-9]*\.?[0-9]+)\s+setlinewidth\b", body)]
+        min_lw = round(min(lws), 6) if lws else None
         checks["min_linewidth_pt"] = {
             "required": spec.min_linewidth_pt,
             "measured": min_lw,
-            "pass": bool(min_lw is not None and min_lw + 0.01 >= spec.min_linewidth_pt),
+            "pass": bool(min_lw is not None and min_lw + 1e-6 >= spec.min_linewidth_pt),
         }
 
     # Color space inspection in EPS body
@@ -4762,7 +5172,9 @@ def journal_readback(path: Path, spec, full):
     raw_format=str(raw["format"]).upper()
     if fmt=="TIFF":
         with Image.open(path) as im:
-            im.load()
+            # run_preflight_inspection already decoded every row of this TIFF.
+            if not full.get("checks",{}).get("file_readable",{}).get("pass"):
+                im.load()
             seen=im.format
             pages=im.n_frames
             tags=im.tag_v2
@@ -4778,10 +5190,24 @@ def journal_readback(path: Path, spec, full):
             add("color_mode",raw["color_mode"],mode,mode==raw["color_mode"])
             if raw.get("compression") is not None:
                 add("compression",raw["compression"],compression,compression.upper()==str(raw["compression"]).upper())
+    elif fmt=="PDF" and get_pymupdf_module()[0] is None:
+        evidence = _pypdf_journal_evidence(path)
+        seen = "PDF" if evidence["readable"] else "unknown"
+        pages = evidence["page_count"]
+        width,height = [float(v)*25.4/72 for v in evidence["mediabox_pt"]]
+        valid = evidence["readable"] and bool(evidence["vector_path_count"])
+        img_dpi = evidence["xobj_dpis"]
+        if len(evidence["xobj_details"]) != len(img_dpi):
+            add("dpi",limit("dpi",">="),None,False)
+        no_alpha = not evidence["non_opaque_alpha"]
+        minimum = min(evidence["stroked_widths"],default=None)
+        text = evidence["extracted_text"].strip()
+        embed = bool(evidence["font_names"] and text and "\ufffd" not in text and
+                     not evidence["unembedded_fonts"] and not evidence["type3_fonts"])
+        outline = valid and not evidence["font_names"] and not text
+        font_status = "embedded" if embed else "outline" if outline else "unverified"
     elif fmt=="PDF":
         lib,_=get_pymupdf_module()
-        if lib is None:
-            raise RuntimeError("PDF journal preflight requires the PyMuPDF reader.")
         with lib.open(str(path)) as doc:
             seen="PDF" if doc.is_pdf else "unknown"
             pages=doc.page_count
@@ -4818,7 +5244,8 @@ def journal_readback(path: Path, spec, full):
         body=text.split("%%EndProlog")[-1]
         types=re.findall(r"/FontType\s+(\d+)\s+def",text)
         glyphs=re.search(r"(?<![/\w])(?:glyphshow|show|ashow|xshow|xyshow)\b",body)
-        embed=bool(types and "3" not in types and "/sfnts" in text and glyphs)
+        coverage = _eps_font_coverage(text)
+        embed=bool(types and set(types)=={"42"} and coverage["ok"] and glyphs)
         outline=not types and not glyphs and not re.search(r"(?<!/)\b(?:selectfont|setfont|findfont)\b",body)
         font_status="outline" if outline else ("TrueType" if embed else "unembedded or unreadable")
         widths=[float(x) for x in re.findall(r"([0-9]*\.?[0-9]+)\s+setlinewidth\b",body)]
@@ -4843,7 +5270,7 @@ def journal_readback(path: Path, spec, full):
             add("dpi",limit("dpi",">="),round(min(img_dpi),5),min(img_dpi)+1e-6>=resolution)
     if raw.get("transparency_allowed") is False:
         add("transparency","none","none" if no_alpha else "present",no_alpha)
-    for key in ("embedded_bitmap_native_dpi","glyph_integrity","visual_completeness"):
+    for key in ("file_readable","bounding_box_enclosure","embedded_bitmap_native_dpi","glyph_integrity","visual_completeness"):
         detail=full.get("checks",{}).get(key)
         if detail and not detail["pass"]:
             ck[key]={k:detail[k] for k in ("required","measured","pass")}
@@ -5150,7 +5577,7 @@ def run_export_pipeline(
     if eff_result is None and write_result_json:
         eff_result = output_dir / "result.json"
 
-    if eff_result is not None and not eff_result.is_file():
+    if eff_result is not None:
         cspec = inspect_case_contract(eff_case)
         init_checkpoint(cspec, eff_result, note="Initialized checkpoint prior to artwork export.")
 
@@ -5190,7 +5617,7 @@ def run_export_pipeline(
         exec_err = f"{type(exc).__name__}: {exc}"
         fallback_name = "failed_export"
         try:
-            raw_sp = json.loads(spec_path.read_text(encoding="utf-8"))
+            raw_sp = json.loads(spec_path.read_text(encoding="utf-8-sig"))
             if isinstance(raw_sp, dict) and isinstance(raw_sp.get("file_name"), str):
                 fallback_name = Path(raw_sp["file_name"]).name
         except Exception:
@@ -5260,7 +5687,7 @@ def main(argv: list[str] | None = None) -> int:
         case_path=args.case,
         result_json_path=args.result_json,
     )
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    print(json.dumps(summary, ensure_ascii=True, allow_nan=False, indent=2))
     return 0
 
 

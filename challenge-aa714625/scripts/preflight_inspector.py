@@ -11,6 +11,7 @@ Strict Honesty Rules enforced:
 from __future__ import annotations
 
 import platform
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -30,38 +31,178 @@ TIFF_COMPRESSION_TAG_MAP = {
 }
 
 
-def _scan_raster_completeness(rgb_arr: np.ndarray, layout_prep: dict[str, Any] | None = None) -> dict[str, Any]:
+def _eps_font_coverage(text):
+    """Resolve actual Matplotlib Type 42 glyphshow names against the selected subset."""
+    prolog, delim, body = text.partition("%%EndProlog")
+    if not delim:
+        return {"ok": False, "shown": 0, "missing": ["no font prolog"]}
+    fonts = {}
+    for part in prolog.split("definefont"):
+        name = re.search(r"/FontName\s+/([^\s]+)\s+def\b", part)
+        if not name or "/sfnts" not in part or not re.search(r"/FontType\s+42\s+def\b", part):
+            continue
+        mapping = part.partition("/CharStrings")[2].partition("/sfnts")[0]
+        glyphs = {g for g, index in re.findall(r"/([^\s/]+)\s+(\d+)\s+def\b", mapping)
+                  if int(index) > 0 and g != ".notdef"}
+        if glyphs:
+            fonts[name[1]] = glyphs
+    current, stack, bad, shown = "", [], set(), 0
+    operations = re.compile(
+        r"/([^\s/]+)\s+(?:[+-]?[\d.]+\s+selectfont|findfont)\b|"
+        r"/([^\s/]+)\s+glyphshow\b|(?<![/\w])(gsave|grestore)\b"
+    )
+    for token in operations.finditer(body):
+        font, glyph, state = token.groups()
+        if font:
+            current = font
+        elif glyph:
+            shown += 1
+            if glyph not in fonts.get(current, ()):
+                bad.add(f"{current}/{glyph}")
+        elif state == "gsave":
+            stack.append(current)
+        elif stack:
+            current = stack.pop()
+    return {"ok": bool(shown and fonts and not bad), "shown": shown,
+            "missing_count": len(bad), "missing": sorted(bad)[:6]}
+
+
+def _pypdf_journal_evidence(path):
+    """Read actual page streams on hosts without a working MuPDF extension.
+
+    Limit this path to the emitted Matplotlib subset. Inspect nested forms and bitmap
+    placements, keeping the transform, font resources and stroke width local to each.
+    """
+    import math
+    from pypdf import PdfReader
+    from pypdf.generic import ContentStream
+
+    reader = PdfReader(str(path))
+    if reader.is_encrypted or not reader.pages:
+        raise ValueError("No accessible PDF page")
+    page = reader.pages[0]
+    fonts, bad_fonts, type3, corrupt, widths, placements, dpis = [], [], [], [], [], [], []
+    colors = set()
+    vectors = 0
+    alpha = False
+
+    def deref(value):
+        return value.get_object() if hasattr(value, "get_object") else value
+
+    def walk(stream, resources, transform, width, depth):
+        nonlocal alpha, vectors
+        if depth > 18:
+            raise ValueError("Nested form depth exceeds journal preflight limit")
+        resources = deref(resources) or {}
+        for font in deref(resources.get("/Font", {})).values():
+            font = deref(font)
+            name = str(font.get("/BaseFont", "/Unknown")).lstrip("/")
+            fonts.append(name)
+            if font.get("/Subtype") == "/Type3":
+                type3.append(name)
+            leaves = deref(font.get("/DescendantFonts", [font]))
+            for child in leaves:
+                desc = deref(deref(child).get("/FontDescriptor", {}))
+                embedded = any(key in desc and deref(desc[key]).get_data()
+                               for key in ("/FontFile", "/FontFile2", "/FontFile3"))
+                if not embedded:
+                    bad_fonts.append(name)
+        stack = []
+        content = stream if hasattr(stream, "operations") else ContentStream(stream, reader)
+        for args, op in content.operations:
+            a,b,c,d = transform
+            if op == b"q":
+                stack.append((transform, width))
+            elif op == b"Q" and stack:
+                transform, width = stack.pop()
+            elif op == b"w":
+                width = float(args[0])
+            elif op == b"cm":
+                e,f,g,h = map(float,args[:4])
+                transform = a*e+c*f, b*e+d*f, a*g+c*h, b*g+d*h
+            elif op in {b"S",b"s",b"B",b"B*",b"b",b"b*",b"f",b"F",b"f*"}:
+                vectors += 1
+                if op not in {b"f",b"F",b"f*"}:
+                    widths.append(width * min(math.hypot(a,b),math.hypot(c,d)))
+            elif op == b"gs":
+                gs = deref(deref(resources.get("/ExtGState",{})).get(args[0],{}))
+                alpha |= (any(float(gs.get(k,1)) < 1.0 for k in ("/ca","/CA")) or
+                          str(gs.get("/SMask","/None")) != "/None")
+            elif op in {b"rg",b"RG",b"k",b"K",b"g",b"G"}:
+                colors.add(op.decode("ascii"))
+            elif op == b"Do":
+                obj = deref(deref(resources.get("/XObject",{})).get(args[0]))
+                if obj is None:
+                    corrupt.append(str(args[0]))
+                elif obj.get("/Subtype") == "/Form":
+                    e,f,g,h = map(float,obj.get("/Matrix",[1,0,0,1,0,0])[:4])
+                    walk(obj,obj.get("/Resources",resources),(a*e+c*f,b*e+d*f,a*g+c*h,b*g+d*h),width,depth+1)
+                elif obj.get("/Subtype") == "/Image":
+                    w,h = int(obj["/Width"]), int(obj["/Height"])
+                    sx,sy = math.hypot(a,b),math.hypot(c,d)
+                    if min(sx,sy)<=0 or not obj.get_data():
+                        corrupt.append(str(args[0]))
+                        continue
+                    alpha |= "/SMask" in obj or "/Mask" in obj
+                    dx,dy = 72*w/sx,72*h/sy
+                    dpis.append(min(dx,dy))
+                    placements.append(dict(pixels=[w,h],effective_dpi=[dx,dy],
+                        colorspace=str(obj.get("/ColorSpace","/Unknown")).lstrip("/"),
+                        has_smask="/SMask" in obj,stream_decodable=True))
+    walk(page.get_contents(),page.get("/Resources",{}),(1.,0.,0.,1.),1.,0)
+    return dict(readable=not corrupt,tools_used=["pypdf stream and resource inspection"],
+        page_count=len(reader.pages),mediabox_pt=[float(page.cropbox.width),float(page.cropbox.height)],
+        font_names=fonts,type3_fonts=type3,unembedded_fonts=bad_fonts,
+        lastresort_fonts=[n for n in fonts if "lastresort" in n.lower()],
+        extracted_text=page.extract_text() or "",vector_path_count=vectors,stroked_widths=widths,
+        full_content=" ".join(sorted(colors)),xobj_details=placements,xobj_dpis=dpis,
+        corrupt_xobjects=corrupt,non_opaque_alpha=alpha,rgb_arr=None)
+
+
+def _scan_raster_completeness(rgb_arr: np.ndarray | Image.Image, layout_prep: dict[str, Any] | None = None) -> dict[str, Any]:
     """Check rendered RGB pixel array for non-blank content and true outer-perimeter clipping."""
-    h, w = rgb_arr.shape[:2]
+    is_image = isinstance(rgb_arr, Image.Image)
+    w,h = rgb_arr.size if is_image else rgb_arr.shape[:2][::-1]
     if h < 4 or w < 4:
         return {"non_blank": False, "edge_clipped": True, "ink_ratio": 0.0, "border_ink_ratio": 1.0}
 
-    corners = np.concatenate(
-        [
-            rgb_arr[:3, :3].reshape(-1, 3),
-            rgb_arr[:3, -3:].reshape(-1, 3),
-            rgb_arr[-3:, :3].reshape(-1, 3),
-            rgb_arr[-3:, -3:].reshape(-1, 3),
-        ],
-        axis=0,
-    )
-    bg = np.median(corners, axis=0)
-
-    # Bounded scratch memory for full-page 1200 dpi TIFFs.
-    ink_mask = np.empty((h,w),dtype=bool)
-    bg = bg.astype(np.float32)
-    for start in range(0,h,128):
-        chunk = rgb_arr[start:start+128].astype(np.float32)
-        chunk -= bg
-        np.abs(chunk,out=chunk)
-        ink_mask[start:start+128] = np.max(chunk,axis=2) > 22.0
-    ink_ratio = float(np.mean(ink_mask))
+    def band(top, bottom):
+        if not is_image:
+            return rgb_arr[top:bottom]
+        strip = rgb_arr.crop((0,top,w,bottom))
+        if "A" in strip.getbands():
+            rgba = strip.convert("RGBA")
+            strip = Image.alpha_composite(Image.new("RGBA",rgba.size,"white"),rgba)
+        if strip.mode != "RGB":
+            strip = strip.convert("RGB")
+        return np.asarray(strip)
+    first,last = band(0,3),band(h-3,h)
+    corners = np.concatenate([chunk[:,offset].reshape(-1,3) for chunk in (first,last)
+                              for offset in (slice(0,3),slice(-3,None))])
+    bg = np.median(corners,axis=0)
+    # Scan every pixel, but avoid full-canvas RGB copies or a bitmap-sized mask.
+    low,high = np.ceil(bg-22).astype(int), np.floor(bg+22).astype(int)
+    top_ink=bot_ink=left_ink=right_ink=pixels=0
+    step = max(1,min(128,1_000_000//w))
+    for start in range(0,h,step):
+        stop=min(start+step,h)
+        chunk=band(start,stop)
+        ink=np.zeros((stop-start,w),dtype=bool)
+        for channel in range(3):
+            if low[channel]>0:
+                ink |= chunk[:,:,channel] < int(low[channel])
+            if high[channel]<255:
+                ink |= chunk[:,:,channel] > int(high[channel])
+        if start==0:
+            top_ink=int(np.count_nonzero(ink[0]))
+        if stop==h:
+            bot_ink=int(np.count_nonzero(ink[-1]))
+        left_ink+=int(np.count_nonzero(ink[:,0]))
+        right_ink+=int(np.count_nonzero(ink[:,-1]))
+        pixels+=int(np.count_nonzero(ink))
+    ink_ratio = pixels/(w*h)
     non_blank = ink_ratio > 0.0002
 
-    top_ink = int(np.sum(ink_mask[0, :]))
-    bot_ink = int(np.sum(ink_mask[-1, :]))
-    left_ink = int(np.sum(ink_mask[:, 0]))
-    right_ink = int(np.sum(ink_mask[:, -1]))
     total_border_px = 2 * (w + h)
     border_ink_px = top_ink + bot_ink + left_ink + right_ink
     border_ink_ratio = border_ink_px / max(1, total_border_px)
@@ -268,7 +409,8 @@ def inspect_tiff_file(
     checks: dict[str, dict[str, Any]] = {}
     tools_used = [f"Pillow-{Image.__version__}"]
 
-    raw_head = output_path.read_bytes()[:4]
+    with output_path.open("rb") as stream:
+        raw_head = stream.read(4)
     magic_ok = raw_head in (b"II*\x00", b"MM\x00*")
 
     readable = False
@@ -293,15 +435,12 @@ def inspect_tiff_file(
             alpha_range = None
             transparent_border = False
             if "A" in pil_mode:
-                rgba_im = im.convert("RGBA")
-                alpha = rgba_im.getchannel("A")
+                alpha = im.getchannel("A")
                 alpha_range = list(alpha.getextrema())
                 transparent_border = any(alpha.getpixel(pt) == 0 for pt in
                     ((0,0),(0,px_h-1),(px_w-1,0),(px_w-1,px_h-1)))
-                white_bg = Image.new("RGBA", rgba_im.size, (255, 255, 255, 255))
-                rgb_arr = np.asarray(Image.alpha_composite(white_bg, rgba_im).convert("RGB"))
-            else:
-                rgb_arr = np.asarray(im.convert("RGB"))
+                alpha.close()
+            vis = _scan_raster_completeness(im, provenance.get("layout_preparation"))
         readable = bool(magic_ok and (fmt_meas == "TIFF"))
     except Exception as exc:
         read_err = str(exc)
@@ -467,7 +606,6 @@ def inspect_tiff_file(
 
     checks["file_size"] = _check_file_size(output_path, spec)
 
-    vis = _scan_raster_completeness(rgb_arr, provenance.get("layout_preparation"))
     checks["visual_completeness"] = {
         "required": {"non_blank": True, "edge_clipped": False},
         "measured": vis,
@@ -611,8 +749,8 @@ def _populate_pdf_checks_from_evidence(
     }
 
     if spec.min_linewidth_pt is not None:
-        min_meas_lw = round(min(stroked_widths), 4) if stroked_widths else None
-        lw_ok = min_meas_lw is not None and min_meas_lw + 0.015 >= spec.min_linewidth_pt
+        min_meas_lw = round(min(stroked_widths), 6) if stroked_widths else None
+        lw_ok = min_meas_lw is not None and min_meas_lw + 1e-6 >= spec.min_linewidth_pt
         checks["min_linewidth_pt"] = {
             "required": spec.min_linewidth_pt,
             "measured": min_meas_lw,
@@ -738,13 +876,17 @@ def inspect_pdf_file(
     export_info: dict[str, Any],
     provenance: dict[str, Any],
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    raw_head = output_path.read_bytes()[:5]
+    with output_path.open("rb") as stream:
+        raw_head = stream.read(5)
     if raw_head != b"%PDF-":
         return {"file_readable": {"required": True, "measured": "invalid_pdf_magic_header", "pass": False}}, ["PDF-Header-Check"]
 
     pymupdf_mod, pymupdf_label = get_pymupdf_module()
     if pymupdf_mod is None:
-        fb = inspect_pdf_without_pymupdf(output_path)
+        try:
+            fb = _pypdf_journal_evidence(output_path)
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError):
+            fb = inspect_pdf_without_pymupdf(output_path)
         tools_used = fb.get("tools_used", ["Python-PDF-Xref-Stream-Inspector"])
         if not fb.get("readable", False) and "mediabox_pt" not in fb:
             return {
@@ -784,7 +926,7 @@ def inspect_pdf_file(
 
     tools_used = [pymupdf_label or "PyMuPDF"]
     try:
-        doc = pymupdf_mod.open(output_path)
+        doc = pymupdf_mod.open(str(output_path))
     except Exception as exc:
         return {"file_readable": {"required": True, "measured": f"open_failed: {exc}", "pass": False}}, tools_used
 
@@ -799,7 +941,10 @@ def inspect_pdf_file(
             }, tools_used
 
         page = doc[0]
-        pix = page.get_pixmap(dpi=200, alpha=False)
+        try:
+            pix = page.get_pixmap(dpi=200, alpha=False)
+        except TypeError:
+            pix = page.get_pixmap(matrix=pymupdf_mod.Matrix(200/72,200/72),alpha=False)
         rgb_arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
         rect = page.rect
 
@@ -824,7 +969,7 @@ def inspect_pdf_file(
         stroked_widths = [
             float(d["width"])
             for d in drawings
-            if d.get("width") is not None and float(d["width"]) > 1e-4 and d.get("color") is not None
+            if d.get("type") in ("s","fs") and d.get("width") is not None and d.get("color") is not None
         ]
 
         xobj_dpis: list[float] = []
@@ -842,10 +987,14 @@ def inspect_pdf_file(
             except Exception as exc:
                 decode_ok = False
                 corrupt_xobjects.append(f"xref={xref}: {exc}")
-            rects = page.get_image_rects(xref)
-            for r in rects:
-                rw_in = float(r.width) / PT_PER_INCH
-                rh_in = float(r.height) / PT_PER_INCH
+            try:
+                placements = page.get_image_rects(xref, transform=True)
+            except TypeError:
+                placements = [(r,None) for r in page.get_image_rects(xref)]
+            for r,transform in placements:
+                # A rotated image's bounding rectangle is not its display scale.
+                rw_in = (math.hypot(transform[0],transform[1]) if transform is not None else float(r.width))/PT_PER_INCH
+                rh_in = (math.hypot(transform[2],transform[3]) if transform is not None else float(r.height))/PT_PER_INCH
                 if rw_in > 1e-4 and rh_in > 1e-4:
                     dx = iw / rw_in
                     dy = ih / rh_in
@@ -877,7 +1026,7 @@ def inspect_pdf_file(
 
         clipped_spans: list[str] = []
         span_sizes: list[float] = []
-        tdict = page.get_text("dict")
+        tdict = page.get_text("dict",flags=0)
         for blk in tdict.get("blocks", []):
             for ln in blk.get("lines", []):
                 for sp in ln.get("spans", []):
@@ -998,10 +1147,13 @@ def inspect_eps_file(
 
     req_embed_eps = bool(spec.embed_fonts_required) if spec.embed_fonts_required is not None else True
     text_expected = bool(provenance.get("expected_texts") or re.search(r"\b(?:show|glyphshow|xshow|yshow)\b",body))
+    coverage = _eps_font_coverage(txt)
     embedded_program = has_sfnts or bool(re.search(r"/(?:CharStrings|CharProcs)\b",prolog))
     embed_ok = (not req_embed_eps or embedded_program or (not font_names and not text_expected)) and (
         not spec.disallow_type3_fonts or type3_count == 0
     )
+    if req_embed_eps and text_expected:
+        embed_ok = embed_ok and coverage["ok"]
     checks["font_embedding"] = {
         "required": {"embedded_type42_truetype": req_embed_eps, "disallow_type3": spec.disallow_type3_fonts},
         "measured": {
@@ -1033,8 +1185,9 @@ def inspect_eps_file(
         "measured": {
             "missing_glyph_warnings": len(glyph_warns),
             "lastresort_fallback_fonts": lastresort,
+            "glyph_mapping": coverage,
         },
-        "pass": bool(len(glyph_warns) == 0 and len(lastresort) == 0),
+        "pass": bool(len(glyph_warns) == 0 and len(lastresort) == 0 and (not coverage["shown"] or coverage["ok"])),
     }
 
     # Vector operators in EPS body
@@ -1046,12 +1199,12 @@ def inspect_eps_file(
     }
 
     if spec.min_linewidth_pt is not None:
-        lws = [float(v) for v in re.findall(r"([0-9]*\.?[0-9]+)\s+setlinewidth\b", body) if float(v) > 1e-4]
-        min_lw = round(min(lws), 4) if lws else None
+        lws = [float(v) for v in re.findall(r"([0-9]*\.?[0-9]+)\s+setlinewidth\b", body)]
+        min_lw = round(min(lws), 6) if lws else None
         checks["min_linewidth_pt"] = {
             "required": spec.min_linewidth_pt,
             "measured": min_lw,
-            "pass": bool(min_lw is not None and min_lw + 0.01 >= spec.min_linewidth_pt),
+            "pass": bool(min_lw is not None and min_lw + 1e-6 >= spec.min_linewidth_pt),
         }
 
     # Color space inspection in EPS body

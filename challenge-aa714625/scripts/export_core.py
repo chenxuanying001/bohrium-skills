@@ -299,7 +299,7 @@ def run_export_pipeline(
     if eff_result is None and write_result_json:
         eff_result = output_dir / "result.json"
 
-    if eff_result is not None and not eff_result.is_file():
+    if eff_result is not None:
         cspec = inspect_case_contract(eff_case)
         init_checkpoint(cspec, eff_result, note="Initialized checkpoint prior to artwork export.")
 
@@ -339,7 +339,7 @@ def run_export_pipeline(
         exec_err = f"{type(exc).__name__}: {exc}"
         fallback_name = "failed_export"
         try:
-            raw_sp = json.loads(spec_path.read_text(encoding="utf-8"))
+            raw_sp = json.loads(spec_path.read_text(encoding="utf-8-sig"))
             if isinstance(raw_sp, dict) and isinstance(raw_sp.get("file_name"), str):
                 fallback_name = Path(raw_sp["file_name"]).name
         except Exception:
@@ -409,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
         case_path=args.case,
         result_json_path=args.result_json,
     )
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    print(json.dumps(summary, ensure_ascii=True, allow_nan=False, indent=2))
     return 0
 
 

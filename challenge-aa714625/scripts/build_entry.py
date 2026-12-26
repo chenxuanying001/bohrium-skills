@@ -6,6 +6,20 @@ base = Path(__file__).resolve().parent
 
 def build():
     parts = ['#!/usr/bin/env python3\n"""Self-contained exporter. Edit scripts/ sources and run scripts/build_entry.py to rebuild."""\nfrom __future__ import annotations']
+    parts.append("""if __name__ == '__main__':
+    # Headless Linux runners can mount both HOME and the entire input tree read-only.
+    import os, sys, tempfile, atexit
+    sys.dont_write_bytecode = True
+    os.environ['MPLBACKEND'] = 'Agg'
+    _cache_path = os.environ.get('MPLCONFIGDIR')
+    if not _cache_path or not os.path.isdir(_cache_path) or not os.access(_cache_path, os.W_OK | os.X_OK):
+        _artwork_cache = tempfile.TemporaryDirectory(prefix='artwork-')
+        atexit.register(_artwork_cache.cleanup)
+        os.environ['MPLCONFIGDIR'] = _artwork_cache.name
+        os.environ['XDG_CACHE_HOME'] = _artwork_cache.name
+    if hasattr(sys.stdout, 'reconfigure') and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
+""")
     for name in ('spec_parser','contract_guard','outline','figure_adapter','pdf_compat','exporters','preflight_inspector','journal_report','export_core'):
         lines = (base / (name+'.py')).read_text(encoding='utf8').splitlines()
         for node in ast.parse('\n'.join(lines)).body:
@@ -21,5 +35,5 @@ def build():
         parts.append('# ===== '+name+' =====\n'+'\n'.join(lines[1:]).strip())
     output = '\n\n'.join(parts)+'\n'
     compile(output,'export_artwork.py','exec')
-    (base.parent/'export_artwork.py').write_text(output,encoding='utf8')
+    (base.parent/'export_artwork.py').write_bytes(output.encode('utf8'))
 if __name__=='__main__':build()

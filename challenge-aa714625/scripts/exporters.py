@@ -70,81 +70,100 @@ def _capture_missing_glyph_warnings(warn_list: list[warnings.WarningMessage]) ->
     return missing
 
 
+def _render_tiff_pixels(fig, spec, size, dpi):
+    """Draw once at final resolution, then convert bounded bands without resizing."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    width, height = size
+    old_canvas = fig.canvas
+    old_size, old_dpi = fig.get_size_inches(), fig.dpi
+    mode = {"CMYK": "CMYK", "Grayscale": "L"}.get(spec.color_mode, "RGB")
+    if spec.color_mode == "RGBA" and spec.allow_transparency is not False:
+        mode = "RGBA"
+    try:
+        canvas = FigureCanvasAgg(fig)
+        fig.set_dpi(dpi)
+        # Agg truncates floating point sizes. Keep the requested integer dimensions.
+        fig.set_size_inches((width + 1e-6) / dpi, (height + 1e-6) / dpi, forward=False)
+        canvas.draw()
+        pixels = canvas.buffer_rgba()
+        if tuple(pixels.shape[:2]) != (height, width):
+            raise ValueError("Unexpected Agg render dimensions. Refusing to resample the figure.")
+        # Pillow references the renderer memory, avoiding a full PNG encode/decode.
+        with Image.frombuffer("RGBA", size, pixels, "raw", "RGBA", 0, 1) as raster:
+            converted = Image.new(mode, size)
+            rows = max(1, min(height, 1_048_576 // width))
+            for top in range(0, height, rows):
+                band = raster.crop((0, top, width, min(height, top + rows)))
+                if mode != "RGBA" or not spec.transparent_background:
+                    if band.getchannel("A").getextrema() != (255, 255):
+                        white = Image.new("RGBA", band.size, "white")
+                        band = Image.alpha_composite(white, band)
+                    if mode != "RGBA":
+                        band = band.convert("RGB")
+                        if mode != "RGB":
+                            band = band.convert(mode)
+                converted.paste(band, (0, top))
+        return converted
+    finally:
+        fig.set_canvas(old_canvas)
+        fig.set_size_inches(old_size, forward=False)
+        fig.set_dpi(old_dpi)
+
+
+def _save_tiff_lossless(image, spec, output_path, dpi):
+    """Try lossless strip/predictor variants only when needed. Keep required codecs."""
+    codec = spec.tiff_compression
+    limit = spec.max_file_size_bytes
+    candidates = [(codec, {})]
+    if limit is not None and codec in ("tiff_lzw", "tiff_adobe_deflate"):
+        # Larger strips avoid frequent dictionary resets on large flat figures.
+        row_bytes = image.width * len(image.getbands())
+        strip = max(1, min(image.height, 1_048_576 // row_bytes))
+        candidates.extend([(codec, {278: strip}), (codec, {278: strip, 317: 2})])
+        if spec.compression_required_label is None and codec != "tiff_adobe_deflate":
+            candidates.extend([("tiff_adobe_deflate", {278: strip}),
+                               ("tiff_adobe_deflate", {278: strip, 317: 2})])
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    best = None
+    with tempfile.TemporaryDirectory(prefix=".tiff_", dir=str(output_path.parent)) as scratch:
+        for i, (compression, tags) in enumerate(candidates):
+            candidate = Path(scratch) / f"image_{i}.tif"
+            try:
+                image.save(candidate, format="TIFF", dpi=(dpi, dpi),
+                           compression=compression, tiffinfo=tags)
+                count = candidate.stat().st_size
+                if count <= 0:
+                    raise OSError("Empty TIFF encoder output")
+            except (OSError, ValueError, TypeError, RuntimeError):
+                if best is None:
+                    raise
+                # Older libtiff builds may not support the optional predictor.
+                continue
+            if best is None or count < best[0]:
+                best = (count, candidate, compression)
+            if limit is None or count <= limit:
+                break
+        os.replace(best[1], output_path)
+    return best[2]
+
+
 def export_tiff(
     fig: matplotlib.figure.Figure,
     spec: ArtworkSpec,
     output_path: Path,
 ) -> dict[str, Any]:
     dpi = float(spec.dpi)
-    w_in, h_in = [float(x) for x in fig.get_size_inches()]
-    target_px_w = max(1, int(round(w_in * dpi)))
-    target_px_h = max(1, int(round(h_in * dpi)))
-
-    # Ensure Agg produces the exact rounded integer pixel dimensions without truncation drift
-    fig.set_size_inches((target_px_w + 1e-6) / dpi, (target_px_h + 1e-6) / dpi, forward=True)
-
-    keep_alpha = (spec.color_mode == "RGBA") and (spec.allow_transparency is not False)
-    png_buf = io.BytesIO()
+    size = tuple(max(1, round(float(v) * dpi)) for v in fig.get_size_inches())
     with warnings.catch_warnings(record=True) as ws:
         warnings.simplefilter("always")
-        fig.savefig(
-            png_buf,
-            format="png",
-            dpi=dpi,
-            bbox_inches=None,
-            pad_inches=0.0,
-            transparent=bool(spec.transparent_background and keep_alpha),
-            facecolor=fig.get_facecolor() if not (spec.transparent_background and keep_alpha) else "none",
-        )
-    glyph_warnings = _capture_missing_glyph_warnings(ws)
-
-    png_buf.seek(0)
-    im = Image.open(png_buf)
-    im.load()
-
-    if im.size != (target_px_w, target_px_h):
-        im = im.resize((target_px_w, target_px_h), resample=Image.Resampling.LANCZOS)
-
-    if keep_alpha:
-        out_im = im.convert("RGBA")
-        if not spec.transparent_background:
-            white = Image.new("RGBA", out_im.size, (255, 255, 255, 255))
-            out_im = Image.alpha_composite(white, out_im)
-    else:
-        rgba = im.convert("RGBA")
-        white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-        rgb = Image.alpha_composite(white, rgba).convert("RGB")
-        if spec.color_mode == "CMYK":
-            out_im = rgb.convert("CMYK")
-        elif spec.color_mode == "Grayscale":
-            out_im = rgb.convert("L")
-        else:
-            out_im = rgb
-
-    comp_used = spec.tiff_compression
-    tbuf = io.BytesIO()
-    out_im.save(tbuf, format="TIFF", dpi=(dpi, dpi), compression=comp_used)
-    tiff_bytes = tbuf.getvalue()
-
-    # If max_file_size_bytes is exceeded and compression wasn't explicitly locked, try deflate lossless compression
-    if (
-        spec.max_file_size_bytes is not None
-        and len(tiff_bytes) > spec.max_file_size_bytes
-        and spec.compression_required_label is None
-        and comp_used != "tiff_adobe_deflate"
-    ):
-        alt_buf = io.BytesIO()
-        out_im.save(alt_buf, format="TIFF", dpi=(dpi, dpi), compression="tiff_adobe_deflate")
-        if len(alt_buf.getvalue()) < len(tiff_bytes):
-            tiff_bytes = alt_buf.getvalue()
-            comp_used = "tiff_adobe_deflate"
-
-    _atomic_write_bytes(output_path, tiff_bytes)
+        with _render_tiff_pixels(fig, spec, size, dpi) as image:
+            comp_used = _save_tiff_lossless(image, spec, output_path, dpi)
     return {
         "format": "TIFF",
-        "target_pixels": [target_px_w, target_px_h],
+        "target_pixels": list(size),
         "compression_used": comp_used,
-        "missing_glyph_warnings": glyph_warnings,
+        "missing_glyph_warnings": _capture_missing_glyph_warnings(ws),
         "all_export_warnings": [str(w.message) for w in ws],
     }
 
@@ -392,8 +411,121 @@ def _rgb_hex_to_gray_hex(hex_str: str) -> str:
     return "\n".join(lines)
 
 
+def _repair_eps_glyph_names(txt, fig):
+    """Relink synthetic FreeType names to the actual Type 42 subset by Unicode.
+
+    Some TrueType fonts have no PostScript names. FreeType then emits
+    uniXXXXXXXX based on the original glyph index; a subset may use other
+    names and indices. Never guess a character from the numeric suffix.
+    """
+    prolog, end, body = txt.partition("%%EndProlog")
+    if not end or "/sfnts" not in prolog or "glyphshow" not in body:
+        return txt
+    from matplotlib.ft2font import FT2Font
+    from matplotlib import font_manager, text
+    sources, resolved = {}, set()
+    if not re.search(r"/uni[0-9a-fA-F]{8}\s+glyphshow", body):
+        return txt
+    for label in fig.findobj(text.Text):
+        fp = label.get_fontproperties()
+        for family in fp.get_family():
+            key = (family, fp.get_file(), fp.get_style(), fp.get_weight(), fp.get_stretch())
+            if key in resolved:
+                continue
+            resolved.add(key)
+            try:
+                single = fp.copy()
+                single.set_family([family])
+                path = font_manager.findfont(single, fallback_to_default=False)
+                if path not in sources:
+                    sources[path] = font_manager.get_font(path)
+            except (ValueError, OSError, RuntimeError):
+                continue
+    maps = {}
+    for part in prolog.split("definefont"):
+        fontname = re.search(r"/FontName\s+/([^\s/]+)\s+def\b", part)
+        if not fontname or "/CharStrings" not in part or "/sfnts" not in part:
+            continue
+        selected = fontname[1]
+        cs = part.partition("/CharStrings")[2].partition("/sfnts")[0]
+        by_id = {int(i): n for n,i in re.findall(r"/([^\s/]+)\s+(\d+)\s+def\b", cs)
+                 if int(i) and n != ".notdef"}
+        if not by_id:
+            continue
+        names = set(by_id.values())
+        source = next((f for f in sources.values() if f.postscript_name in
+                       (selected, re.sub(r"-\d+$", "", selected))), None)
+        if source is None:
+            continue
+        sf = part.partition("/sfnts")[2].partition("]")[0]
+        chunks = re.findall(r"<([0-9a-fA-F\s]+)>", sf)
+        if not chunks:
+            continue
+        try:
+            buffers = [bytes.fromhex(q) for q in chunks]
+            # PostScript Type 42 marks the end of each sfnts chunk with a zero.
+            stream = b"".join(x[:-1] if x.endswith(b"\0") else x for x in buffers)
+            embedded = FT2Font(io.BytesIO(stream))
+            if embedded.postscript_name != source.postscript_name:
+                continue
+            cmap = embedded.get_charmap()
+        except (OSError, ValueError, RuntimeError):
+            continue
+        remap = {}
+        for code, subset_index in cmap.items():
+            ref = by_id.get(subset_index)
+            orig = source.get_char_index(code)
+            if not ref or not orig:
+                continue
+            key = source.get_glyph_name(orig)
+            if key not in names and key != ".notdef":
+                if key in remap and remap[key] != ref:
+                    remap[key] = None
+                else:
+                    remap[key] = ref
+        if remap:
+            maps[selected] = remap
+    if not maps:
+        return txt
+    active, stack = "", []
+    def apply(match):
+        nonlocal active
+        font, glyph, op = match.groups()
+        if font:
+            active = font
+        elif glyph:
+            alias = maps.get(active, {}).get(glyph)
+            if alias:
+                return "/" + alias + " glyphshow"
+        elif op == "gsave":
+            stack.append(active)
+        elif stack:
+            active = stack.pop()
+        return match[0]
+    pattern = (r"/([^\s/]+)\s+(?:[+-]?[\d.]+\s+selectfont|findfont)\b|"
+               r"/([^\s/]+)\s+glyphshow\b|(?<![/\w])(gsave|grestore)\b")
+    return prolog + end + re.sub(pattern, apply, body)
+
+
 def _postprocess_eps_bytes(eps_bytes: bytes, fig: matplotlib.figure.Figure, spec: ArtworkSpec) -> bytes:
     txt = eps_bytes.decode("latin1")
+    # Matplotlib's older ttconv writes a conditional TrueDict-based Type 3
+    # emulator after a real Type 42 font. In embed mode require the native font,
+    # never the obsolete fallback. Limit removal to that exact compatibility block.
+    if spec.ps_fonttype == 42 and "systemdict/resourcestatus known" in txt:
+        header, sep, body = txt.partition("%%EndProlog")
+        def native_only(m):
+            compat = m[0]
+            if all(tag in compat for tag in ("/TrueDict where", "/FontType 3 def",
+                    "/TrueState", "/BuildGlyph", "/BuildChar", "TrueState render")):
+                return ""
+            return compat
+        if sep and "/sfnts" in header and "/FontType 42 def" in header:
+            header = re.sub(r"systemdict/resourcestatus known\s+\{42 /FontType resourcestatus"
+                            r"(?:(?!definefont).){0,2500}?\}if\s*(?=FontName currentdict end definefont)",
+                            native_only, header, flags=re.S)
+            txt = header + sep + body
+    txt = _repair_eps_glyph_names(txt, fig)
 
     # Ensure exact BoundingBox and HiResBoundingBox matching target physical points
     w_in, h_in = [float(x) for x in fig.get_size_inches()]

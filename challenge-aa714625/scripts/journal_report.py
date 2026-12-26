@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 from PIL import Image
 from .pdf_compat import get_pymupdf_module
-from .preflight_inspector import _pdf_font_is_embedded
+from .preflight_inspector import _pdf_font_is_embedded, _eps_font_coverage, _pypdf_journal_evidence
 
 
 def journal_contract(spec):
@@ -65,7 +65,9 @@ def journal_readback(path: Path, spec, full):
     raw_format=str(raw["format"]).upper()
     if fmt=="TIFF":
         with Image.open(path) as im:
-            im.load()
+            # run_preflight_inspection already decoded every row of this TIFF.
+            if not full.get("checks",{}).get("file_readable",{}).get("pass"):
+                im.load()
             seen=im.format
             pages=im.n_frames
             tags=im.tag_v2
@@ -81,10 +83,24 @@ def journal_readback(path: Path, spec, full):
             add("color_mode",raw["color_mode"],mode,mode==raw["color_mode"])
             if raw.get("compression") is not None:
                 add("compression",raw["compression"],compression,compression.upper()==str(raw["compression"]).upper())
+    elif fmt=="PDF" and get_pymupdf_module()[0] is None:
+        evidence = _pypdf_journal_evidence(path)
+        seen = "PDF" if evidence["readable"] else "unknown"
+        pages = evidence["page_count"]
+        width,height = [float(v)*25.4/72 for v in evidence["mediabox_pt"]]
+        valid = evidence["readable"] and bool(evidence["vector_path_count"])
+        img_dpi = evidence["xobj_dpis"]
+        if len(evidence["xobj_details"]) != len(img_dpi):
+            add("dpi",limit("dpi",">="),None,False)
+        no_alpha = not evidence["non_opaque_alpha"]
+        minimum = min(evidence["stroked_widths"],default=None)
+        text = evidence["extracted_text"].strip()
+        embed = bool(evidence["font_names"] and text and "\ufffd" not in text and
+                     not evidence["unembedded_fonts"] and not evidence["type3_fonts"])
+        outline = valid and not evidence["font_names"] and not text
+        font_status = "embedded" if embed else "outline" if outline else "unverified"
     elif fmt=="PDF":
         lib,_=get_pymupdf_module()
-        if lib is None:
-            raise RuntimeError("PDF journal preflight requires the PyMuPDF reader.")
         with lib.open(str(path)) as doc:
             seen="PDF" if doc.is_pdf else "unknown"
             pages=doc.page_count
@@ -121,7 +137,8 @@ def journal_readback(path: Path, spec, full):
         body=text.split("%%EndProlog")[-1]
         types=re.findall(r"/FontType\s+(\d+)\s+def",text)
         glyphs=re.search(r"(?<![/\w])(?:glyphshow|show|ashow|xshow|xyshow)\b",body)
-        embed=bool(types and "3" not in types and "/sfnts" in text and glyphs)
+        coverage = _eps_font_coverage(text)
+        embed=bool(types and set(types)=={"42"} and coverage["ok"] and glyphs)
         outline=not types and not glyphs and not re.search(r"(?<!/)\b(?:selectfont|setfont|findfont)\b",body)
         font_status="outline" if outline else ("TrueType" if embed else "unembedded or unreadable")
         widths=[float(x) for x in re.findall(r"([0-9]*\.?[0-9]+)\s+setlinewidth\b",body)]
@@ -146,7 +163,7 @@ def journal_readback(path: Path, spec, full):
             add("dpi",limit("dpi",">="),round(min(img_dpi),5),min(img_dpi)+1e-6>=resolution)
     if raw.get("transparency_allowed") is False:
         add("transparency","none","none" if no_alpha else "present",no_alpha)
-    for key in ("embedded_bitmap_native_dpi","glyph_integrity","visual_completeness"):
+    for key in ("file_readable","bounding_box_enclosure","embedded_bitmap_native_dpi","glyph_integrity","visual_completeness"):
         detail=full.get("checks",{}).get(key)
         if detail and not detail["pass"]:
             ck[key]={k:detail[k] for k in ("required","measured","pass")}

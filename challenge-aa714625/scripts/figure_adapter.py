@@ -163,7 +163,7 @@ def build_font_fallback_chain(requested_families: list[str]) -> tuple[list[str],
     _add("DejaVu Sans")
     _add("STIXGeneral")
 
-    # Append CJK fallback fonts so Chinese/Japanese/fullwidth symbols never hit LastResort
+    # Use CJK fallback faces where available. Coverage depends on installed glyphs.
     cjk_added: list[str] = []
     # Prefer a regular text face over a thin-only variable font.
     regular = {x.name for x in fm.fontManager.ttflist if str(x.weight).lower() in {"normal", "regular", "400", "book"}}
@@ -484,10 +484,95 @@ def resize_and_fit_exact_canvas(
     fig.set_size_inches(canvas_w, canvas_h, forward=True)
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
-    tb0 = fig.get_tightbbox(renderer)
-
     margin_in = min(3.0 / PT_PER_INCH, 0.04 * min(canvas_w, canvas_h))
     tol_in = 0.5 / PT_PER_INCH
+
+
+    # get_tightbbox skips artists explicitly excluded from automatic layout.
+    # They are still drawn, notably panel letters, annotations and outer legends.
+    from matplotlib.transforms import Bbox
+    legends = [leg for leg in fig.findobj(mlegend.Legend) if leg.get_visible()]
+    loose_text = [t for ax in fig.axes if ax.get_visible() for t in ax.texts
+                  if t.get_visible() and (not t.get_in_layout() or t.get_bbox_patch() is not None)]
+    loose_text += [t for t in fig.texts if t.get_visible() and not t.get_in_layout()]
+    reserved = [0., 0., 0., 0.]
+
+    def _positive_box(artist):
+        if artist is None or not artist.get_visible():
+            return None
+        try:
+            bb = artist.get_tightbbox(renderer)
+            # A clipped-out Matplotlib Annotation returns the unit-box sentinel.
+            if isinstance(artist, mtext.Annotation) and bb is not None and tuple(bb.extents) == (0, 0, 1, 1):
+                return None
+            if bb is not None and bb.width > 0 and bb.height > 0 and np.isfinite(bb.extents).all():
+                return bb
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            pass
+        return None
+
+    def _outer_legends():
+        # Figure anchors are independent of axes positions. Move only legends
+        # crossing the page boundary, then keep the axes clear of their band.
+        reserved[:] = [0.] * 4
+        for leg in fig.legends:
+            box = _positive_box(leg)
+            if box is None:
+                continue
+            w, h = fig.bbox.width, fig.bbox.height
+            pad = margin_in * fig.dpi
+            delta = [pad-box.x0, box.x1-w+pad, pad-box.y0, box.y1-h+pad]
+            if max(delta) <= 1.e-4 and leg not in fixed_sides:
+                continue
+            side = fixed_sides.setdefault(leg, int(np.argmax(np.array(delta) /
+                                                [box.width, box.width, box.height, box.height])))
+            if box.width > w-2*pad or box.height > h-2*pad:
+                # A long legend can otherwise occupy the whole page.
+                scale = min((w-2*pad)/box.width, (h-2*pad)/box.height) * .94
+                for txt in [leg.get_title(), *leg.get_texts()]:
+                    if txt.get_fontsize() > floor_pt:
+                        txt.set_fontsize(max(floor_pt, txt.get_fontsize()*scale))
+                box = _positive_box(leg)
+                if box is None:
+                    continue
+                delta = [pad-box.x0, box.x1-w+pad, pad-box.y0, box.y1-h+pad]
+            dx = max(0.,delta[0])-max(0.,delta[1])
+            dy = max(0.,delta[2])-max(0.,delta[3])
+            if abs(dx)+abs(dy)>1.e-5:
+                newbox = leg.get_bbox_to_anchor().translated(dx,dy).transformed(fig.transFigure.inverted())
+                leg.set_bbox_to_anchor(newbox, transform=fig.transFigure)
+                box = _positive_box(leg)
+                if box is None:
+                    continue
+            clearance = [box.x1, w-box.x0, box.y1, h-box.y0][side] / fig.dpi
+            reserved[side] = max(reserved[side], clearance)
+
+    def _drawing_extent():
+        # Keep all distances in inches until returning the final transform.
+        full = fig.get_tightbbox(renderer)
+        extras = []
+        for entry in [*legends, *loose_text]:
+            bb = _positive_box(entry)
+            if bb is not None:
+                extras.append(bb)
+                if isinstance(entry,mtext.Text):
+                    patch = _positive_box(entry.get_bbox_patch())
+                    if patch is not None:
+                        extras.append(patch)
+        if any(reserved):
+            axes = [bb for a in fig.axes if a.get_visible()
+                    for bb in [a.get_tightbbox(renderer)] if bb is not None]
+            if axes:
+                ab = Bbox.union(axes)
+                left,right,bottom,top = [v * fig.dpi for v in reserved]
+                extras.append(Bbox.from_extents(ab.x0-left,ab.y0-bottom,ab.x1+right,ab.y1+top))
+        if extras:
+            other = Bbox.union(extras).transformed(fig.dpi_scale_trans.inverted())
+            full = Bbox.union([full,other]) if full is not None else other
+        return full
+
+    fixed_sides = {}
+    tb0 = _drawing_extent()
 
     def _overflow(tb: Any) -> tuple[float, float, float, float]:
         if tb is None:
@@ -538,7 +623,7 @@ def resize_and_fit_exact_canvas(
         if _fit_wide_texts_to_canvas():
             fig.canvas.draw()
             renderer = fig.canvas.get_renderer()
-            tb0 = fig.get_tightbbox(renderer)
+            tb0 = _drawing_extent()
             ol, or_, ob, ot = _overflow(tb0)
 
         # If figure was dramatically shrunk (e.g. 10x8 in -> 85x60 mm) and text overflows > 30% of canvas,
@@ -554,14 +639,16 @@ def resize_and_fit_exact_canvas(
                 font_scaled = round(scale_ratio, 4)
                 fig.canvas.draw()
                 renderer = fig.canvas.get_renderer()
-                tb0 = fig.get_tightbbox(renderer)
+                tb0 = _drawing_extent()
                 ol, or_, ob, ot = _overflow(tb0)
 
-        for step in range(6):
+        _outer_legends()
+        ol, or_, ob, ot = _overflow(_drawing_extent())
+        for step in range(8):
             if max(ol, or_, ob, ot) <= tol_in:
                 break
             iterations_run += 1
-            tb_cur = fig.get_tightbbox(renderer)
+            tb_cur = _drawing_extent()
             if tb_cur is None:
                 break
 
@@ -638,7 +725,12 @@ def resize_and_fit_exact_canvas(
                     elif by1 > canvas_h - margin_in:
                         dy = -((by1 - (canvas_h - margin_in)) / canvas_h)
                     if abs(dx) > 1e-4 or abs(dy) > 1e-4:
-                        ftxt.set_position((fx + dx, fy + dy))
+                        transform = ftxt.get_transform()
+                        old_px = transform.transform((fx, fy))
+                        offset = (dx * canvas_w * fig.dpi, dy * canvas_h * fig.dpi)
+                        pos = transform.inverted().transform(old_px + offset)
+                        if np.isfinite(pos).all():
+                            ftxt.set_position(tuple(pos))
                 except Exception:
                     pass
 
@@ -671,12 +763,13 @@ def resize_and_fit_exact_canvas(
             _fit_wide_texts_to_canvas()
             fig.canvas.draw()
             renderer = fig.canvas.get_renderer()
-            tb_after = fig.get_tightbbox(renderer)
+            _outer_legends()
+            tb_after = _drawing_extent()
             ol, or_, ob, ot = _overflow(tb_after)
 
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
-    tb_final = fig.get_tightbbox(renderer)
+    tb_final = _drawing_extent()
     ol_f, or_f, ob_f, ot_f = _overflow(tb_final)
 
     return {
@@ -686,6 +779,7 @@ def resize_and_fit_exact_canvas(
         "had_initial_overflow": had_initial_overflow,
         "layout_fit_iterations": iterations_run,
         "font_scale_applied": font_scaled,
+        "fitted_page_legends": len(fixed_sides),
         "tight_bbox_in": (
             [round(float(tb_final.x0), 5), round(float(tb_final.y0), 5), round(float(tb_final.x1), 5), round(float(tb_final.y1), 5)]
             if tb_final is not None
@@ -990,18 +1084,34 @@ def _extract_plain_verifiable_segments(raw_label: str) -> list[str]:
 def collect_expected_figure_texts(fig: matplotlib.figure.Figure) -> list[str]:
     """Collect plain non-mathtext author label tokens (titles, axis labels, suptitles, legends) for survival checks."""
     raw_texts: list[str] = []
+    renderer = fig.canvas.get_renderer()
     for ftxt in fig.texts:
         if ftxt.get_visible() and ftxt.get_text().strip():
             raw_texts.append(ftxt.get_text().strip())
     for ax in fig.axes:
         if not ax.get_visible():
             continue
-        for cand in (ax.get_title(), ax.xaxis.get_label().get_text(), ax.yaxis.get_label().get_text()):
-            if cand and cand.strip():
-                raw_texts.append(cand.strip())
+        labels = [ax.title, ax._left_title, ax._right_title]
+        if ax.axison:
+            labels.extend(axis.get_label() for axis in [ax.xaxis, ax.yaxis] if axis.get_visible())
+        for index, label in enumerate([*labels, *ax.texts]):
+            if not label.get_visible() or not label.get_text().strip():
+                continue
+            # An intentionally clipped annotation outside the data range
+            # is not expected on the exported page.
+            if index >= len(labels):
+                try:
+                    bbox = label.get_tightbbox(renderer)
+                    if bbox is None or bbox.width <= 1 or bbox.height <= 1:
+                        continue
+                    if label.get_clip_on() and label.get_clip_box() is not None:
+                        continue
+                except (AttributeError, ValueError, RuntimeError):
+                    continue
+            raw_texts.append(label.get_text().strip())
     for leg in fig.findobj(mlegend.Legend):
         if leg.get_visible():
-            for ltxt in leg.get_texts():
+            for ltxt in [leg.get_title(), *leg.get_texts()]:
                 if ltxt.get_visible() and ltxt.get_text().strip():
                     raw_texts.append(ltxt.get_text().strip())
 
