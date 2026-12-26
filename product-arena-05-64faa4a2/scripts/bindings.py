@@ -19,7 +19,7 @@ PHASE_ALIAS={"train":"train","training":"train","training set":"train","训练":
 PHASE=r"(?<![A-Za-z_])(?P<phase>train(?:ing)?(?:\s+set)?|test(?:ing)?(?:\s+set)?|validation(?:\s+set)?|valid|val|dev|训练集?|测试集?|验证集?)(?![A-Za-z_])"
 COUNT=r"(?<![A-Za-z0-9.])(?P<amount>\d+)(?!\d|\.\d|\s*%|[A-Za-z])"
 PHASE_FIRST=re.compile(PHASE+r"""\s*["']?\s*(?:(?:[:=：]|contains?|has|includes?|of|comprised|含有|包含|为|有|共)\s*|\b|(?<=集))"""+COUNT,re.I)
-COUNT_FIRST=re.compile(COUNT+r"\s*(?:(?:rows?|records?|samples?)\s+(?:for|in)\s+|(?:条|行|项|个)(?:用于|用作|列为)?)?"+PHASE,re.I)
+COUNT_FIRST=re.compile(COUNT+r"\s*(?:for\s+|(?:rows?|records?|samples?)\s+(?:for|in)\s+|(?:条|行|项|个)(?:用于|用作|列为)?)?"+PHASE,re.I)
 RUN=re.compile(r'''(?<![A-Za-z0-9_])run(?:[_ -]?id)?["']?\s*[:=]\s*["']?([A-Za-z0-9_.-]+)''',re.I)
 
 def field(s):
@@ -135,3 +135,34 @@ def check_splits(a,item,parts,pins,text=None):
         elif len(found)>1:
             a.issue(item,"ambiguous_split_counts",{"partition":label,"seen":sorted(found)},"review")
     return {k:sorted(v) for k,v in matches.items()}
+
+
+def written_run(text):
+    """Recognize only labelled run sentences. Do not assign arbitrary prose to a run."""
+    m=re.match(r"^\s*(?:Run\s+([A-Za-z0-9_.-]+)\s+used\b|运行\s*([A-Za-z0-9_.-]+)\s*的)",text,re.I)
+    return (m[1] or m[2]) if m else None
+
+def written_command(text,expected):
+    """Extract standalone commands as plain text, with no shell parsing or execution."""
+    if not isinstance(expected,str) or not expected.strip():
+        return []
+    base=expected.strip().split(maxsplit=1)[0]
+    commands=[]
+    for paragraph in re.split(r"\r?\n\s*\r?\n",text):
+        lines=paragraph.splitlines()
+        if not lines:
+            continue
+        fence=lines[0].lstrip().startswith(("\x60\x60\x60","~~~")) and len(lines)>2
+        indented=lines[0].startswith(("    ","\t"))
+        if fence:
+            lines=lines[1:-1]
+        if indented:
+            lines=[line[4:] if line.startswith("    ") else line.removeprefix("\t") for line in lines]
+        command="\n".join(lines).strip()
+        if not command:
+            continue
+        # An indented block after the generator's heading is the recorded invocation.
+        generated=indented and ("The recorded invocation was" in text or "记录中的运行命令为" in text)
+        if generated or ((fence or indented or len(lines)==1) and command.split(maxsplit=1)[0]==base):
+            commands.append(command)
+    return commands

@@ -3,6 +3,7 @@ import json, re
 from urllib.parse import quote
 from folio import *
 from locators import bind
+from condition_link import match_condition, comparison_focus
 from claim_scope import paper_scope, candidates, audit_claim
 from evidence_scope import Scope, mentions
 
@@ -54,6 +55,12 @@ def serialize(row,paper):
         if paper.get(field):
             provenance.append(f"{src} ex:{field} {lit(paper[field])} .")
     provenance.append(f"{src} ex:sourceSha256 {lit(paper['digest'])} .")
+    # Keep the original literal for compatibility and provide ordered author nodes.
+    authors=paper.get("authors") or []
+    for i,name in enumerate(authors if isinstance(authors,list) else [authors],1):
+        author=iri("source:"+paper["record_uid"]+":author:"+str(i))
+        provenance.extend([f"{src} ex:author {author} .",
+                           f"{author} ex:position {i} ; rdfs:label {lit(name)} ."])
     for i,r in enumerate(paper["metadata_anchors"],1):
         meta=iri(root+":m"+str(i))
         provenance.append(f"{src} ex:metadataSelector {meta} .")
@@ -62,6 +69,12 @@ def serialize(row,paper):
         sel=iri(root+":e"+str(i))
         provenance.append(f"{aa} ex:selector {sel} .")
         provenance.append(f"{sel} prov:wasDerivedFrom {src} ; ex:part {lit(r['id'])} ; ex:exact {lit(r['quote'])} ; ex:start {r['start']} ; ex:end {r['end']} ; ex:location {lit(json.dumps(r['loc'],ensure_ascii=False,sort_keys=True))} .")
+        provenance.append(f"{sel} ex:sourceSha256 {lit(r['source_sha256'])} .")
+        focus=row.get("comparison_focus")
+        if focus and focus["anchor_index"]==i-1:
+            pointer=iri(root+":focus")
+            provenance.append(f"{sel} ex:comparisonFocus {pointer} .")
+            provenance.append(f"{pointer} ex:start {focus['start']} ; ex:end {focus['end']} ; ex:exact {lit(focus['quote'])} .")
         for field in ("file","source_id","paragraph_id"):
             if r.get(field):
                 provenance.append(f"{sel} ex:{field} {lit(r[field])} .")
@@ -133,9 +146,8 @@ def build(a):
             a.issue(label,"review_inference_strength",None,"review")
         if any(not isinstance(claim.get(f),str) for f in ("subject","object","text")):
             a.issue(label,"split_compound_claim")
-        from condition_link import match_condition
-        pins=match_condition(a,label,claim,pins)
         evidence=norm(" ".join(e["quote"] for e in pins))
+        pins=match_condition(a,label,claim,pins)
         audit_claim(a,label,claim,pins,paper)
         if len(re.findall(r"[。！？]|[.!?](?:\s|$)",str(claim.get("text",""))))>1:
             a.issue(label,"split_or_explain_compound",None,"review")
@@ -170,6 +182,10 @@ def build(a):
     for claim in ready:
         claim["anchors"].sort(key=lambda r:(r["file"],r["id"],r["start"],r["end"]))
         claim["refs"]=[{"id":r["id"],"quote":r["quote"],"start":r["start"]} for r in claim["anchors"]]
+        claim.pop("comparison_focus",None)
+        focus=comparison_focus(claim)
+        if focus:
+            claim["comparison_focus"]=focus
     if not ready:
         a.issue("claims","no_exportable_claim")
     save(a.out/"claims.json",{"papers":papers,"claims":ready,"vocabulary":relationships,"withheld":blocked})
@@ -180,6 +196,9 @@ def build(a):
         paper=papers[c["paper"]]
         markdown.append(" · ".join(str(x) for x in (c["uid"],paper["file"],paper.get("title"),
                         paper.get("authors"),paper.get("year"),paper.get("version"),paper.get("doi")) if x))
+        if c.get("comparison_focus"):
+            f=c["comparison_focus"]
+            markdown.append(f"Comparison in {f['id']} [{f['start']},{f['end']}) · {f['quote']}\n\nRead the full evidence below for scope and exceptions.")
         for ev in c["anchors"]:
             markdown.append(f"> {norm(ev['quote'])}\n\n{ev['file']} {ev['loc']} · {ev['id']} [{ev['start']},{ev['end']})")
     save(a.out/"review.md","\n\n".join(markdown)+"\n")

@@ -35,11 +35,13 @@ python -B "$S/nanopub.py" candidates "$W"
 3. polarity 用 positive、negative 或 null。modality 用 observed、proposed、possible、uncertain 或 reported。support 区分 direct、indirect、reported 与 inference。confidence 取 low、medium 或 high，basis 写判断理由。未观察到差异不能写成证明等效。
 4. 检查 withheld，回读 `selectors.csv`、条件切片与原始整段。自动缩短证据仅适用于有唯一条件原词的简单比较，保留跨句限定。环境有 RDFLib 7 时执行 `python -B "$S/readback.py" "$O"` 核对四图。
 
-### 跨段比较与否定
+### 定位独立比较句
 
-同篇给出多处独立比较时，优先为每条断言单独选句。确需共用候选引文时，每处只取一条完整比较，并用 `condition_mention` 标注能唯一识别该组的原词。复查 `audit.json` 里 `bind_comparison_to_condition` 的候选与选中范围。保留必要表头、例外与跨句条件，出现 `check_comparison_scope` 时人工缩小范围。`negated_comparison` 表示原文明确否定了该方向，须核对极性，不能直接推成另一方向。
+对于同一报告给出的多季、多组读数，逐条填写原文中的 condition_mention、比较双方、value、unit。对照 `claims.json` 中 `comparison_focus` 的 anchor_index 找到 anchors 中的父引文，索引从 0 开始。start、end 指原始文本单元内的半开字符区间。该位置只提示一个具备显式方向、条件和量值的候选比较句，不替代其余引文。留意例外及共同限定。未返回位置时按完整引文逐一核查，保留不能判断的原因。
 
-在作品根目录运行 `python -B examples/check_final.py` 可复跑本项合成回归。
+TriG 中从证据节点的 `ex:comparisonFocus` 可取回原句和偏移。从来源节点的 `ex:author` 按 `ex:position` 顺序读取作者名。用现有 `readback.py` 复核导出的证据、来源和限定信息。
+
+在作品根目录运行 `python -B examples/check_candidate.py` 可复跑合成对照样例。
 
 ## 生成并核对
 

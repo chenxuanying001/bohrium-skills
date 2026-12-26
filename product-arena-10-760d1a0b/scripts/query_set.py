@@ -54,12 +54,18 @@ def answer_review(a,answers):
     for i,answer in enumerate(answers,1):
         q=answer["query"] if isinstance(answer["query"],dict) else {}
         result=answer["result"]
-        # Repeated edges may play different roles on different routes.
-        touched=[(e,"","",e["source"],e["target"]) for e in result.get("edges",[])]
-        for index,path in enumerate(result.get("paths",[]),1):
-            for hop,e in enumerate(path["edges"],1):
-                touched.append((e,index,hop,path["path"][hop-1],path["path"][hop]))
-        for e,index,hop,start,end in touched or [(None,"","","","")]:
+        touched=list(result.get("edges",[]))
+        visits={}
+        for n,path in enumerate(result.get("paths",[]),1):
+            for hop,edge in enumerate(path["edges"],1):
+                touched.append(edge)
+                visits.setdefault(edge["id"],[]).append({"path":n,"hop":hop,
+                    "from":path["path"][hop-1],"to":path["path"][hop]})
+        unique={e["id"]:e for e in touched}
+        for e in list(unique.values()) or [None]:
+            scope=(e or {}).get("selection",{})
+            def parts(role):
+                return " | ".join(e["anchors"][j]["id"] for j in scope.get(role,[]))
             records.append([i,q.get("question",q.get("text","")),q.get("purpose","requested"),result["state"],
                 e["id"] if e else "",e["source"] if e else "",e["relation"] if e else "",e["target"] if e else "",
                 e["condition"] if e else "",e["polarity"] if e else "",e["support"] if e else "",
@@ -68,7 +74,8 @@ def answer_review(a,answers):
                 json.dumps({k:v for k,v in q.items() if k not in ("question","text","purpose")},ensure_ascii=False,sort_keys=True),
                 " | ".join(sorted(set(e.get("source_ids",[])))) if e else "",
                 " | ".join(sorted({x["paragraph_id"] for x in e["anchors"] if x.get("paragraph_id")})) if e else "",
-                index,hop,start,end,e.get("partial_evidence",False) if e else ""])
+                parts("matched"),parts("context"),scope.get("standalone_support",""),
+                json.dumps(visits.get(e["id"],[]),ensure_ascii=False) if e else ""])
     write_csv(a.out/"query_review.csv",["query","question","purpose","state","edge_id","source","relation","target",
               "condition","polarity","support","evidence_ids","options","query_json","source_ids","paragraph_ids",
-              "path_index","hop","walk_from","walk_to","partial_evidence"],records)
+              "matched_ids","context_ids","standalone_support","walks_json"],records)

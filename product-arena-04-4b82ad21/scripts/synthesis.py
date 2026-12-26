@@ -14,6 +14,38 @@ def tidy(s):
     return norm(s or "").rstrip(" .。；;")
 
 
+def catalogue(a,groups):
+    """Copy explicitly identified catalogue entries, keeping all identifiers for review."""
+    works=a.p.setdefault("works",[])
+    names={w["id"] for w in works}
+    for group in groups:
+        for row in group.get("studies",[]):
+            ref=row.get("catalog")
+            if not ref:
+                continue
+            work=row.setdefault("work","W"+str(len(works)+1))
+            if work in names:
+                continue
+            if isinstance(ref,dict) and "id" not in ref:
+                meta={}
+                anchors=[]
+                for field,source in ref.items():
+                    value=a.pins(work,source)
+                    if len(value)==1 and field in ("author","title","venue","year","doi"):
+                        meta[field]=value[0]["quote"].strip()
+                        anchors.append(source)
+            else:
+                value=a.pins(work,ref)
+                cells=[x.strip() for x in value[0]["quote"].split("|")] if len(value)==1 else []
+                if len(cells) not in (4,5) or not re.fullmatch(r"\d{4}[a-z]?",cells[3]):
+                    a.issue(work,"catalog_needs_explicit_fields",ref)
+                    continue
+                meta=dict(zip(("author","title","venue","year","doi"),cells))
+                anchors=[ref]
+            works.append(dict(meta,id=work,refs=anchors))
+            names.add(work)
+            a.changes.append({"operation":"copy_metadata","work":work,"refs":anchors})
+
 def prepare(a):
     p=a.p
     groups=p.get("comparisons",[])
@@ -24,6 +56,7 @@ def prepare(a):
         p["headings"]={"background":"研究问题","related":"相关工作","gap":"尚待回答的问题","contribution":"本文工作"}
     p.setdefault("join"," " if english else "")
     claims=p.setdefault("claims",[])
+    catalogue(a,groups)
     by_id={w["id"]:w for w in p.get("works",[])}
     report=[]
     for gi,g in enumerate(groups,1):
@@ -60,7 +93,7 @@ def prepare(a):
         for index,s in enumerate(rows,1):
             rid=f"{gid}-r{index}"
             a.fields(rid,s,"work route conditions limitation refs")
-            if not frame:
+            if not frame and not s.get("sentence"):
                 a.fields(rid,s,"finding")
             k=s.get("work","")
             if k in seen:
@@ -80,6 +113,18 @@ def prepare(a):
                     basis=re.sub(r"\{([^{}]+)\}",lambda token:slots[token[1]],frame)
                 else:
                     basis=tidy(s.get("finding")) or ("has incomplete reporting" if english else "的记录不全")
+            sentence=tidy(s.get("sentence"))
+            if sentence:
+                slots={h["field"]:h["values"][index-1] for h in matrix}
+                names=re.findall(r"\{([^{}]+)\}",sentence)
+                if all(slots.get(name) and key(slots[name]) not in ("na","n/a","unknown","?","未报告","未知","不详","未说明") for name in names):
+                    basis=re.sub(r"\{([^{}]+)\}",lambda m:slots[m[1]],sentence)
+                else:
+                    unknown=[name for name in names if not slots.get(name) or name in buckets["missing"]]
+                    basis=(tidy(s.get("fallback")) or
+                           (f"The record for {s.get('route')} does not specify "+", ".join(unknown) if english else
+                            str(s.get("route"))+"的材料未说明"+"、".join(unknown)))
+                    a.issue(rid,"verify_missing_condition",unknown,"review")
             entry={"refs":s["refs"],"basis":basis}
             if s.get("source_link"):
                 entry["source_link"]=s["source_link"]
@@ -95,6 +140,8 @@ def prepare(a):
                 text=f"{route}（{setting}）{basis}，但{limitation} [@{k}]。"
             if frame:
                 text=(f"{route} {basis}, with {limitation} [@{k}]." if english else f"{route}{basis}，但{limitation} [@{k}]。")
+            if sentence:
+                text=basis+" [@"+k+"]"+("." if english else "。")
             listed.append({"id":rid,"role":"related","text":text,"support":{k:entry},"route":route,
                            "axis":axis,"setting":setting,"limitation":limitation,"paragraph":gi})
         if len(listed)!=len(rows):
@@ -107,7 +154,13 @@ def prepare(a):
             intro=(f"The comparison concerns {axis}" if english else f"比较这些研究时，需要先核对{axis}")
         claims.append({"id":gid+"-bg","role":"background","paragraph":gi,"text":intro+" "+cites+("." if english else "。"),"support":linked})
         claims.extend(listed)
-        same,diff,missing=[(", " if english else "、").join(buckets[b]) for b in ("same","different","missing")]
+        def list_of(items):
+            if not english:
+                return "、".join(items)
+            if len(items)<3:
+                return " and ".join(items)
+            return ", ".join(items[:-1])+", and "+items[-1]
+        same,diff,missing=[list_of(buckets[b]) for b in ("same","different","missing")]
         boundary=tidy(g.get("boundary")) or ("the cited studies" if english else "所引研究")
         facets=[]
         if same:
@@ -122,10 +175,13 @@ def prepare(a):
         # Field differences are descriptive. No causal inference or measured superiority follows.
         if english:
             why=", and ".join(facets)
-            gap=f"Within {boundary}, {why} {cites}. We therefore ask whether {question}."
+            question=re.sub(r"(?i)^whether\s+","",question)
+            prompt=question if re.match(r"(?i)^(?:how|which|does|do|did|can|could|is|are|why|what|would|will|when|where)\b",question) else ""
+            prompt=(prompt[0].upper()+prompt[1:]+"?") if prompt else "We therefore ask whether "+question+"."
+            gap=(f"The cited studies differ in {diff} {cites}. " if boundary=="the cited studies" and diff and not same and not missing else f"Within {boundary}, {why} {cites}. ")+prompt
         else:
             why="，".join(facets)
-            gap=f"在{boundary}中，{why} {cites}。本文进一步考察{question}。"
+            gap=f"在{boundary}中，{why} {cites}。"+(question+"？" if g.get("direct_question") else "本文进一步考察"+question+"。")
         rationale=tidy(g.get("reasoning"))
         dependencies=set(g.get("requires_difference",factors))
         if rationale and diff and not missing and dependencies and dependencies<=set(buckets["different"]):
@@ -147,6 +203,29 @@ def prepare(a):
             text=marks[stage][0 if english else 1]+action+("." if english else "。")
             claims.append({"id":gid+"-own","role":"contribution","paragraph":gi,"text":text,"addresses":[gapid],
                            "own":response["own"],"verification":response["verification"],"stage":stage})
+            result=response.get("result") or {}
+            if result:
+                # A result is an independent claim: protocol numbers never validate outcomes.
+                outcome=tidy(result.get("text"))
+                pins=a.pins(gid+"-outcome",result.get("refs"),False)
+                where=tidy(result.get("location"))
+                from folio import numbers
+                unsupported=set(numbers(outcome))-set(numbers(" ".join(x["quote"] for x in pins)))
+                protocol={(x["id"],x["start"],x["end"]) for x in a.pins(gid,response["own"])}
+                separate=bool(pins) and not any(x["id"]==i and x["start"]<end and x["end"]>start
+                    for x in pins for i,start,end in protocol)
+                from result_check import concerns
+                problems=concerns(outcome,where,pins)
+                if problems:
+                    a.issue(gid+"-outcome","verify_result_against_record",
+                            {"text":outcome,"sources":[x["id"] for x in pins],"details":problems},"review")
+                if stage=="performed" and separate and where and outcome and not unsupported and not problems:
+                    claims.append({"id":gid+"-outcome","role":"contribution","paragraph":gi,
+                                   "text":outcome+("." if english else "。"),"addresses":[gapid],
+                                   "own":result["refs"],"verification":where,"stage":"observed"})
+                elif not problems or not separate or stage!="performed" or unsupported:
+                    a.issue(gid,"result_needs_completed_study_and_specific_evidence",
+                            {"location":where,"stage":stage,"separate_evidence":separate,"unverified":sorted(unsupported)},"review")
         summary={"id":gid,"axis":axis,"works":list(linked),"question":question,"factors":matrix,
                  "buckets":buckets,"premises":premises,"response_stage":stage}
         report.append(summary)

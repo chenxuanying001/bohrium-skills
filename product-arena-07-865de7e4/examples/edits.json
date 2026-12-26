@@ -1,0 +1,30 @@
+[
+  {
+    "id": "eq-target",
+    "file": "main.tex",
+    "old": "\\ref{eq:unknown}",
+    "new": "\\ref{eq:offset}",
+    "basis": "The calibration equation defines eq:offset in detail.tex."
+  },
+  {
+    "id": "source",
+    "file": "main.tex",
+    "old": "\\cite{absent}",
+    "new": "\\cite{demo}",
+    "basis": "The supplied calibration card is the demo bibliography item."
+  },
+  {
+    "id": "offset",
+    "file": "detail.tex",
+    "old": "x_i + b",
+    "new": "x_i - b",
+    "basis": "Subtract b according to the calibration instruction."
+  },
+  {
+    "id": "corrected",
+    "file": "detail.tex",
+    "old": "High & 18 & 20",
+    "new": "High & 18 & 16",
+    "basis": "A reading of 18 mm minus 2 mm gives 16 mm."
+  }
+]

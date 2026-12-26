@@ -225,37 +225,76 @@ def checkpair(a,unit,before,after,terms,counts,matches):
         a.issue(unit,"unfilled_marker")
     return evidence
 
-def sentence_bindings(a,item,before,after,original,edited,offset,terms,matches):
-    """Positional checks never assume a reordered sentence is an actual mistranslation."""
-    if len(original)!=len(edited):
-        return {"method":"unpaired","pairs":[]}
-    pairs=[]
-    for pos,((l,r),(u,v)) in enumerate(zip(original,edited),1):
-        src,dst=before[l:r],after[u:v]
-        x,y=protected(src),protected(dst)
-        bp,ap=prose(src),prose(dst)
-        if bound_pairs(bp) and bound_pairs(bp)==bound_pairs(ap):
-            bp,ap=bound_neutral(bp),bound_neutral(ap)
-            for name in ("inequality","comparisons"):
-                x[name],y[name]=protected(bp)[name],protected(ap)[name]
-        for name,rx in RISK.items():
-            x[name]=[name]*len(re.findall(rx,bp,re.I))
-            y[name]=[name]*len(re.findall(rx,ap,re.I))
-        x["preferred"]=[terms[t] for t,spans in matches[0](bp).items() for _ in spans]
-        y["preferred"]=[t for t,spans in matches[1](ap).items() for _ in spans]
-        changes={k:{"from":x[k],"to":y[k]} for k in x if Counter(x[k])!=Counter(y[k])}
-        rec={"position":pos,"source_record_span":[offset+l,offset+r],
-             "before_span":[l,r],"after_span":[u,v],"differences":changes}
-        pairs.append(rec)
-        if changes and len(original)>1:
-            a.issue(item,"review_sentence_binding",rec,"review")
-    return {"method":"positional","pairs":pairs}
-
-def document_anchors(text):
-    """Compare only machine-readable anchors, excluding displayed link captions."""
-    return {"links":re.findall(r"\]\(([^()\s]+)(?:\s+['\"][^)\n]*['\"])?\)",text),
-            "tex":re.findall(r"\\(?:label|url|begin|end|includegraphics)(?:\[[^\]\n]*\])?\{[^{}\n]*\}",text),
-            "headers":re.findall(r"(?m)^[ \t]*(#{1,6})(?=\s)",text)}
+def pair_sentences(a,row,manual):
+    """Align sentences by evidence, without treating the same ordinal as proof."""
+    src,dst=row["before"],row["after"]
+    left,right=row["before_sentences"],row["after_sentences"]
+    def info(side,spans,text):
+        result=[]
+        for lo,hi in spans:
+            facts=protected(text[lo:hi])
+            names=[]
+            for term in row["term_map"]:
+                for l,r in term[side]:
+                    if lo<=l and r<=hi:
+                        names.append(term["preferred"])
+            facts["terms"]=sorted(set(names))
+            result.append(facts)
+        return result
+    x=info("source_spans",left,src)
+    y=info("candidate_target_spans",right,dst)
+    groups=[]
+    if manual is not None:
+        try:
+            for side,spans in (("source",left),("target",right)):
+                assert_groups=isinstance(manual,list) and all(isinstance(g,dict) and isinstance(g.get(side),list)
+                    and g[side] and all(type(v)==int for v in g[side]) for g in manual)
+                if not assert_groups or sorted(i for g in manual for i in g[side])!=list(range(1,len(spans)+1)):
+                    raise ValueError(side)
+            groups=[(g["source"],g["target"],"declared",g.get("reason","")) for g in manual]
+        except ValueError as exc:
+            a.issue(row["id"],"review_sentence_groups",str(exc),"review")
+    if not groups and len(left)==len(right)==1:
+        groups=[([1],[1],"unit","")]
+    if not groups:
+        # Unique terms take precedence over citations, then formulas. Do not pair by numbers alone.
+        residual_left=set(range(len(left)))
+        residual_right=set(range(len(right)))
+        for feature in ("terms","citations","math"):
+            def index(items):
+                idx=defaultdict(list)
+                for n,fields in enumerate(items):
+                    if fields[feature]:
+                        idx[tuple(sorted(fields[feature]))].append(n)
+                return idx
+            old,new=index(x),index(y)
+            for signature,positions in old.items():
+                if len(positions)!=1 or len(new.get(signature,[]))!=1:
+                    continue
+                i,j=positions[0],new[signature][0]
+                if i in residual_left and j in residual_right:
+                    groups.append(([i+1],[j+1],feature,""))
+                    residual_left.remove(i)
+                    residual_right.remove(j)
+        if residual_left or residual_right:
+            groups.append(([i+1 for i in sorted(residual_left)],[j+1 for j in sorted(residual_right)],"unconfirmed",""))
+    result=[]
+    for ls,rs,via,note in sorted(groups):
+        pairs={"source":ls,"target":rs,"method":via,"reason":note,
+               "source_spans":[[v+row["source"]["start"] for v in left[i-1]] for i in ls],
+               "target_spans":[list(right[j-1]) for j in rs]}
+        changes={}
+        if via not in ("unit","unconfirmed"):
+            for k in ("numbers","units","citations","math","figure","table","equation","terms"):
+                before=sorted(v for i in ls for v in x[i-1][k])
+                after=sorted(v for i in rs for v in y[i-1][k])
+                if before!=after:
+                    changes[k]={"from":before,"to":after}
+        if changes:
+            pairs["differences"]=changes
+            a.issue(row["id"],"review_sentence_evidence",{"source":ls,"target":rs,"changes":changes},"review")
+        result.append(pairs)
+    return result
 
 def patches(old,new):
     return [{"op":op,"before":[i,j],"after":[p,q],"removed":old[i:j],"inserted":new[p:q]}
@@ -325,11 +364,13 @@ def build(a,translation):
         term_map=checkpair(a,i,before,after,terms,counts,matchers)
         original_sentences=section_bounds(before)
         edited_sentences=section_bounds(after)
-        if len(original_sentences)!=len(edited_sentences):
-            a.issue(i,"review_sentence_count",[len(original_sentences),len(edited_sentences)],"review")
+
         diff=[] if translation else patches(before,after)
         row=dict(id=i,source=evidence,before=before,after=after,kind=kind,reason=reason,uncertainty=r.get("uncertainty"),diff=diff)
         row.update(term_map=term_map,before_sentences=original_sentences,after_sentences=edited_sentences)
+        row["sentence_groups"]=pair_sentences(a,row,r.get("sentence_groups"))
+        if len(original_sentences)!=len(edited_sentences) and not all(g["method"]=="declared" for g in row["sentence_groups"]):
+            a.issue(i,"review_sentence_count",[len(original_sentences),len(edited_sentences)],"review")
         for field in ("deferred_reason","previous_deferral"):
             if r.get(field):
                 row[field]=r[field]
@@ -337,12 +378,18 @@ def build(a,translation):
             row["reverted"]=r["reverted"]
         if row["uncertainty"]:
             a.issue(i,"author_review",row["uncertainty"],"review")
-        row["sentence_alignment"]=sentence_bindings(a,i,before,after,original_sentences,edited_sentences,unit["start"],terms,matchers)
-        if document_anchors(before)!=document_anchors(after):
-            a.issue(i,"review_document_anchors",{"from":document_anchors(before),"to":document_anchors(after)},"review")
         aligned.append(row)
         if translation:
             body.append(f"### {i} · {evidence['file']} {evidence['loc']}\n\n{before.strip()}\n\n{after.strip()}\n\n> {reason or r.get('verbatim_reason','')} {row['uncertainty'] or ''}")
+            pairs=row["sentence_groups"]
+            if len(original_sentences)>1 or len(edited_sentences)>1:
+                guide=[]
+                for g in pairs:
+                    left=",".join(map(str,g["source"])) or "?"
+                    right=",".join(map(str,g["target"])) or "?"
+                    link="待核" if g["method"]=="unconfirmed" else "→"
+                    guide.append(f"{left} {link} {right} "+str(g.get("reason","")))
+                body[-1]+="\n\n> 原句与译句　"+" · ".join(s.strip() for s in guide)
         else:
             if body and body[-1][0]==sid:
                 body[-1][1]+=after
@@ -360,6 +407,7 @@ def build(a,translation):
         # source lines in structured text without inserting blank table rows.
         text=""
         previous=None
+        offsets={}
         for sid,parts in clean.items():
             src=a.src[sid]
             sep="\n\n"
@@ -367,8 +415,17 @@ def build(a,translation):
                 prev=previous["loc"].get("line")
                 if isinstance(prev,int) and prev+1==src["loc"].get("line"):
                     sep="\n"
-            text+=(sep if text else "")+"".join(parts)
+            text+=sep if text else ""
+            offsets[sid]=len(text)
+            text+="".join(parts)
             previous=src
+        for row in aligned:
+            sid=row["source"]["id"]
+            base=offsets[sid]
+            offsets[sid]+=len(row["after"])
+            row["translation_span"]=[base,offsets[sid]]
+            for g in row["sentence_groups"]:
+                g["translation_spans"]=[[l+base,r+base] for l,r in g["target_spans"]]
         save(a.out/"translation.md",text+"\n")
         appendices.append("translation.md")
     main="bilingual.md" if translation else "manuscript.md"

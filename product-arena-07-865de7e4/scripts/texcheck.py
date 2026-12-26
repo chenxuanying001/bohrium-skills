@@ -4,6 +4,7 @@ import argparse,difflib,hashlib,json,os,re,shutil,subprocess,sys,tempfile
 from collections import Counter,defaultdict
 from pathlib import Path
 from folio import load,save,sha
+from revision import apply,changed_targets
 
 TEX={".tex",".ltx",".cls",".sty",".clo",".def",".cfg",".bst",".bib",".bbl",".bbx",".cbx",".lbx",".fd",".tikz",".pgf",".dtx"}
 ASSETS={".pdf",".png",".jpg",".jpeg",".eps",".svg",".csv",".tsv",".dat",".txt",".otf",".ttf",".woff",".xml",".pdf_tex",".table",".lua",".map",".emf"}
@@ -175,7 +176,7 @@ def lint(directory,main,checks):
         required[row["id"]]={"literal":phrase,"count":count,"ok":ok,"basis":row.get("basis")}
         if not ok:
             flag("required_content",row.get("file",main),None,row["id"])
-    return {"findings":findings,"dependencies":dependencies,"packages":sorted(set(packages)),"labels":dict(labels),"references":refs,"citations":citations,"requirements":required,"visited":sorted(seen)}
+    return {"findings":findings,"dependencies":dependencies,"packages":sorted(set(packages)),"labels":dict(labels),"bibliography_keys":sorted(keys),"references":refs,"citations":citations,"requirements":required,"visited":sorted(seen)}
 
 def compile_project(engine,main,cwd,logs,timeout):
     env=dict(os.environ,openin_any="p",openout_any="p",shell_escape="f",max_print_line="140")
@@ -265,7 +266,9 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("main",type=Path,help="main .tex file at root of a reviewed project copy")
     ap.add_argument("out",type=Path,help="a separate empty directory for this build")
-    ap.add_argument("--before",type=Path)
+    choice=ap.add_mutually_exclusive_group()
+    choice.add_argument("--before",type=Path)
+    choice.add_argument("--edits",type=Path,help="exact-span revision plan, applied on a fresh copy of the given original")
     ap.add_argument("--review",type=Path,help="approved changes as a JSON list of id and basis")
     ap.add_argument("--checks",type=Path,help="array of id,literal,basis and optional count or file")
     ap.add_argument("--engine",choices=["none","auto","tectonic","xelatex","pdflatex","lualatex"],default="none")
@@ -280,6 +283,15 @@ def main():
         ap.error("use an empty output folder disjoint from source")
     if args.before and (out==args.before.resolve() or out.is_relative_to(args.before.resolve())):
         ap.error("keep original folder separate")
+    staged={}
+    if args.edits:
+        try:
+            edits=load(args.edits)
+            targets={r["file"] for r in edits if isinstance(r,dict) and isinstance(r.get("file"),str)}
+            staged,ledger=apply({n:p.read_bytes() for n,p in files(src,main) if n in targets},edits)
+        except (ValueError,TypeError,OSError) as error:
+            ap.error(str(error))
+        args.before=src
     project=out/"source"
     logs=out/"logs"
     project.mkdir(parents=True)
@@ -287,7 +299,7 @@ def main():
     manifest=[]
     diffs=[]
     for name,path in files(src,main):
-        data=path.read_bytes()
+        data=staged[name] if name in staged else path.read_bytes()
         target=safe_file(project,name)
         target.parent.mkdir(exist_ok=True,parents=True)
         target.write_bytes(data)
@@ -304,6 +316,11 @@ def main():
     checks=load(args.checks) if args.checks else []
     static=lint(project,main,checks)
     result={"entry":main,"manifest":manifest,"static":static,"compiled":False,"status":"static_only","commands":[],"diagnostics":[]}
+    if args.edits:
+        for row in ledger:
+            row["revised_sha256"]=sha(staged[row["file"]])
+        save(out/"edits_applied.json",ledger)
+        result["edits"]={"path":"edits_applied.json","count":len(ledger),"sha256":sha((out/"edits_applied.json").read_bytes())}
     if args.before:
         import science
         def collect(directory,info):
@@ -315,8 +332,18 @@ def main():
                     text=syntax(file.read_text(encoding="utf-8-sig",errors="replace"))
                     changes.update(science.scan(name,text))
             return changes
-        old=collect(args.before,lint(args.before,main,[]))
-        evidence=science.compare(old,collect(project,static),load(args.review) if args.review else [])
+        previous=lint(args.before,main,[])
+        old,new=collect(args.before,previous),collect(project,static)
+        for name in sorted(set(previous["visited"])&set(static["visited"])):
+            left,right=safe_file(args.before,name),safe_file(project,name)
+            if not left.is_file() or not right.is_file():continue
+            before=syntax(left.read_text(encoding="utf-8-sig",errors="replace"))
+            after=syntax(right.read_text(encoding="utf-8-sig",errors="replace"))
+            if before==after:continue
+            for tag,u,v in changed_targets(name,before,after,previous,static):
+                old[tag]=u
+                new[tag]=v
+        evidence=science.compare(old,new,load(args.review) if args.review else [])
         result["science_review"]={k:v for k,v in evidence.items() if k!="changes"}
         result["science_review"]["count"]=len(evidence["changes"])
         save(out/"science_changes.json",evidence)

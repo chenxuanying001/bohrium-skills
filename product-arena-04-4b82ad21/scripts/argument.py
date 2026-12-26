@@ -6,7 +6,7 @@ from folio import *
 
 CORE=("background","related","gap","contribution")
 CITE=re.compile(r"\[@([a-zA-Z][\w.-]*)\]")
-SCOPE=r"所给|给定|所引|本组|这[些两三四]|上述|所考察|所纳入|在此范围|在该范围|样本内|within|among|these|reviewed|in this (?:set|sample|corpus)|cited sources"
+SCOPE=r"所给|给定|所引|本组|这[些两三四]|上述|所考察|所纳入|在此范围|在该范围|样本内|within|among|these|reviewed|in this (?:set|sample|corpus)|cited sources|cited studies"
 # A split point must not divide a decimal point, thousands separator or a citation group.
 SPLIT=re.compile(r"(?<=[。；;！!?？])|(?<=\.)\s+|，|,(?!\d)|\s+(?:whereas|while|versus)\s+",re.I)
 JOINED=re.compile(r"\[(@[a-zA-Z][\w.-]*(?:\s*;\s*@[a-zA-Z][\w.-]*)+)\]")
@@ -66,13 +66,6 @@ def pinpoint(a,cid,text,by_work,own,role):
         spans.append(span)
         if not own and role in ("background","related"):
             unit_review(a,cid,span,source)
-            trend=[r"上升|提高|增加|增长|\b(?:increas(?:ed|es)|rose|higher)\b",r"下降|降低|减少|\b(?:decreas(?:ed|es)|fell|lower)\b"]
-            def signs(t):
-                return [i for i,x in enumerate(trend) if re.search(x,t,re.I)]
-            before=signs(" ".join(hit["quote"] for hit in source))
-            after=signs(CITE.sub("",s))
-            if len(keys)==1 and len(before)==len(after)==1 and before!=after:
-                a.issue(cid,"verify_effect_direction",{**span,"ask":"核对比较基线、效应方向与否定词。"},"review")
         if not explicit or len(all_refs)<2 or role not in ("background","related") or own:
             continue
         # A scoped contradiction only exists if each compared clause has an explicit reference.
@@ -188,11 +181,11 @@ def build(a):
                 covered.add(gap)
             if local and all(x["file"] in {t["file"] for w in works.values() for t in w["anchors"]} for x in local):
                 a.issue(cid,"check_own_vs_cited_work",None,"review")
-            support_text=" ".join(t["quote"] for t in local)
-            planned_only=r"计划|拟开展|拟采用|尚未|拟在|拟对|拟将|\b(?:plan(?:ned|s)? to|will|propos(?:e|ed) to|not yet)\b"
-            completed=r"已完成|实验证实|结果表明|显著提高|验证了|证实了|\b(?:demonstrated|confirmed|achieved|observed|outperformed|showed)\b"
-            if re.search(planned_only,support_text,re.I) and re.search(completed,text,re.I) and not re.search(planned_only,text,re.I):
-                a.issue(cid,"verify_completion_against_plan",{"claim":text,"own":[t["id"] for t in local],"ask":"请核对完成状态并补充本研究的结果记录，只有计划时请改写为计划。"},"review")
+            if local and row.get("stage")=="observed":
+                from result_check import concerns
+                issues=concerns(CITE.sub("",text),row.get("verification",""),local)
+                if issues:
+                    a.issue(cid,"verify_result_against_record",issues,"error")
             if local and cited:
                 only_external=sorted(set(numbers(CITE.sub("",text)))-set(numbers(" ".join(t["quote"] for t in local))))
                 if only_external:
@@ -254,7 +247,6 @@ def build(a):
             return "\\cite{"+k+"}"
         return "["+str(cite_order[k])+"]"
     def render(text):
-        # Group only adjacent records. Punctuation and discursive text separate groups.
         esc=tex_escape if style=="latex" and not p.get("raw_latex") else str
         chunks=[]
         at=0
@@ -309,7 +301,22 @@ def build(a):
     write_csv(a.out/"attribution.csv",["claim","position","clause","works","numbers","sources"],[
         [c["id"],s["position"],s["clause"],", ".join(s["works"]),", ".join(s["numbers"]),", ".join(s["sources"])]
         for role in order for c in sections[role] for s in c["attribution"]])
-    chain=["# 研究问题与证据复查"]
+    # One row per independent assertion/source pair. Never pool a protocol with results.
+    evidence_rows=[]
+    for role in order:
+        for c in sections[role]:
+            parents=c.get("premises",c.get("addresses",[]))
+            sources=list(c["by_work"].items())+[("own",c["own_anchors"])]
+            for work,pins in sources:
+                for h in pins:
+                    evidence_rows.append([c["id"],role,c.get("stage",""),c["rendered"],",".join(parents),
+                        c.get("verification",c.get("inference","")),work,h["id"],h["file"],
+                        json.dumps(h["loc"],ensure_ascii=False),h["start"],h["end"],h["quote"]])
+    write_csv(a.out/"claim_evidence.csv",["claim","section","stage","text","depends_on","location_or_reason",
+        "work","source","file","locator","start","end","quote"],evidence_rows)
+    files.append("claim_evidence.csv")
+    en=p.get("language","").lower().startswith("en")
+    chain=["# Evidence for the research question" if en else "# 研究问题与证据复查"]
     for gap in sections.get("gap",[]):
         gid=gap["id"]
         chain.extend(["",f"## {gid}　{gap['rendered']}",""])
@@ -318,14 +325,17 @@ def build(a):
             anchors=", ".join(dict.fromkeys(t["id"] for t in r.get("anchors",[])))
             chain.append(f"- {parent} · {r.get('route','?')} · {r.get('axis','?')} · {r.get('setting','?')}  ")
             chain.append(f"  {r.get('rendered','?')}  ")
-            chain.append(f"  适用限制　{r.get('limitation','?')}　证据　{anchors}")
-        chain.extend(["","推断　"+str(gap.get("inference","?")),"","范围　"+str(gap.get("boundary","?")),""])
+            chain.append(f"  Limits · {r.get('limitation','?')} · Sources · {anchors}" if en else f"  适用限制　{r.get('limitation','?')}　证据　{anchors}")
+        chain.extend(["",("Reasoning · " if en else "推断　")+str(gap.get("inference","?")),"",("Scope · " if en else "范围　")+str(gap.get("boundary","?")),""])
         for c in sections.get("contribution",[]):
             if gid in c.get("addresses",[]):
                 evidence=", ".join(t["id"] for t in c.get("own_anchors",[]))
+                if en:
+                    chain.append(f"- {c['id']} · {c['rendered']}  \n  Check · {c.get('verification','?')} · Study records · {evidence or 'pending'}")
+                    continue
                 chain.append(f"- {c['id']}　{c['rendered']}  \n  核对位置　{c.get('verification','?')}　本文材料　{evidence or '待确认'}")
         if gid not in covered:
-            chain.append("- 待确认本文回应了哪部分问题。")
+            chain.append("- Confirm which part this study addresses." if en else "- 待确认本文回应了哪部分问题。")
     save(a.out/"argument_chain.md","\n".join(chain)+"\n")
     return a.done({**prose,"related_work":prose.get("related",""),"sections":order,"work_coverage":[len(used),len(works)],"claims":len(claims),"routes":dict(routes),
                    "gaps":sorted(gaps),"unaddressed":sorted(gaps-covered),"word_count":len(body.split()),"characters":len(body)},files)

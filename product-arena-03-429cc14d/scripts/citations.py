@@ -69,15 +69,6 @@ def stable_order(records,merges):
     return sorted(records,key=priority)
 
 
-KEYED=re.compile(r"(\\(?:[cC]ite[pt]?|[tT]extcite|[pP]arencite|[aA]utocite|[fF]ootcite)\*?\s*(?:\[[^\[\]]*\]\s*){0,2})\{([^{}]+)\}")
-def from_keys(match):
-    cmd=KEYED.fullmatch(match)
-    if cmd:
-        return cmd[1],[x.strip() for x in cmd[2].split(",")]
-    if re.fullmatch(r"\[\s*@[^\s;@\[\]]+(?:\s*;\s*@[^\s;@\[\]]+)*\s*\]",match):
-        return "",[x.strip()[1:] for x in match[1:-1].split(";")]
-    return "",[]
-
 def build(a):
     p=a.p
     style=p.get("style","numeric")
@@ -174,25 +165,7 @@ def build(a):
         claims=[]
         mapped=[]
         selected=c.get("keys",[])
-        if c.get("resolve_keys"):
-            prefix,prior=from_keys(match)
-            if mode!="replace" or not prior or c.get("resolve_old"):
-                a.issue(tag,"invalid_key_marker",match)
-                continue
-            unknown=[k for k in prior if k not in lookup]
-            if unknown:
-                a.issue(tag,"unknown_reference",unknown)
-                continue
-            selected=c.get("keys",prior)
-            reason=c.get("change_reason") if selected else c.get("delete_reason")
-            if {lookup.get(k,k) for k in selected}!={lookup[k] for k in prior} and not str(reason or "").strip():
-                a.issue(tag,"citation_set_changed",prior)
-                continue
-            if selected and style!="latex" and ("[" in prefix or re.search(r"citet|textcite|footcite",prefix,re.I)):
-                a.issue(tag,"manual_locator_or_narrative",match)
-                continue
-            history[tag]={"source_command":prefix,"old_keys":prior,"change_reason":reason}
-        elif c.get("resolve_old"):
+        if c.get("resolve_old"):
             nums=parse_marker(match) if mode=="replace" else None
             if not nums or not isinstance(mapping,dict):
                 a.issue(tag,"invalid_old_marker",match)
@@ -274,6 +247,8 @@ def build(a):
         string=", ".join(map(str,sorted(ids[k] for k in keys)))
         return "<sup>"+string+"</sup>" if style=="superscript" else "["+string+"]"
     body,points=[],[]
+    document_size=0
+    sections=[]
     for sid in lines:
         pin=a.pins(sid,sid)
         if not pin:
@@ -281,30 +256,47 @@ def build(a):
         text=pin[0]["quote"]
         cursor=0
         parts=[]
+        base=document_size+(2 if body else 0)
+        written=0
         for start,end,tag,keys,support,reason,mode in sorted(edits[sid]):
             if start<cursor:
                 a.issue(tag,"overlapping_citation_spans")
                 continue
-            parts.append(text[cursor:start])
-            marker=mark(keys)
-            prefix=history.get(tag,{}).get("source_command")
-            if keys and style=="latex" and prefix:
-                marker=prefix+"{"+",".join(keys)+"}"
-            if mode=="after" and marker and style in ("numeric","author-year"):
-                marker=" "+marker
+            span=text[cursor:start]
+            token=mark(keys)
+            # Do not leave a stray ASCII space before punctuation when deleting a source.
+            if not token and span.endswith(" ") and (end==len(text) or text[end] in " .,;:!?，。；：！？"):
+                span=span[:-1]
+            parts.append(span)
+            written+=len(span)
+            marker=token
+            if mode in ("before","after") and marker and style in ("numeric","author-year"):
+                left=text[start-1:start] if start else ""
+                right=text[end:end+1]
+                if left and re.fullmatch(r"[A-Za-z0-9%)}\]]",left):
+                    marker=" "+marker
+                if right and re.fullmatch(r"[A-Za-z0-9]",right):
+                    marker+=" "
+            mark_start=base+written+len(marker)-len(marker.lstrip())
             parts.append(marker)
+            written+=len(marker)
             pt={"point":tag,"sid":sid,"original":text,"from":text[start:end],"to":marker,"range":[start,end],"canonical":keys,"support":support,"deletion":reason}
-            offset=sum(map(len,parts))
-            pt["output_range"]=[offset-len(marker),offset]
+            anchor=p["citations"][int(tag.split("-")[1])-1]["match"]
+            loc=start-len(anchor) if mode=="after" else start
+            pt.update(anchor=anchor,anchor_range=[loc,loc+len(anchor)],placement=mode,
+                      marker=token,document_range=[mark_start,mark_start+len(token)])
             pt.update(history.get(tag,{}))
             pt["numbers"]=[ids[k] for k in keys]
             points.append(pt)
             a.changes.append(pt)
             cursor=end
         parts.append(text[cursor:])
-        if KEYED.search(" ".join(parts[::2])) or re.search(r"[\[［]\s*\d+(?:[,，、;；\-–—− ]+\d+)*\s*[\]］]|<sup>\d|\\cite\w*\{|\\parencite\{|\[@|\[(?:CITE|REF)\b"," ".join(parts[::2])):
+        if re.search(r"[\[［]\s*\d+(?:[,，、;；\-–—− ]+\d+)*\s*[\]］]|<sup>\d|\\cite\w*\{|\\parencite\{|\[@|\[(?:CITE|REF)\b"," ".join(parts[::2])):
             a.issue(sid,"unmapped_marker")
         body.append("".join(parts))
+        document_size=base+len(body[-1])
+        sections.append({"sid":sid,"source_file":pin[0]["file"],"source_loc":pin[0]["loc"],
+                         "document_range":[base,document_size]})
     used=sorted(order,key=lambda k:(author(refs[k]),year(k),key(refs[k]["title"]))) if style=="author-year" else order
     bib=[]
     for k in used:
@@ -320,7 +312,14 @@ def build(a):
     content="\n\n".join(body)
     save(a.out/filename,content+("\n" if style=="latex" else "\n\n## "+p.get("heading","References")+"\n\n"+"\n\n".join(bib)+"\n"))
     summary={"style":style,"id_map":lookup,"first_appearance":ids,"unused":sorted(set(refs)-set(used)),"records":refs,"points":points}
-    summary["citation_index"]={k:[{"sid":c["sid"],"point":c["point"],"range":c["range"],"output_range":c["output_range"]} for c in points if k in c["canonical"]] for k in used}
+    summary["document"]={"file":filename,"sections":sections,"body_end":len(content)}
+    position=len(content)+len("\n\n## "+p.get("heading","References")+"\n\n") if style!="latex" else 0
+    summary["bibliography_index"]={}
+    for k,entry in zip(used,bib):
+        summary["bibliography_index"][k]={"file":filename if style!="latex" else "references.md",
+                                         "range":[position,position+len(entry)]}
+        position+=len(entry)+2
+    summary["citation_index"]={k:[{"sid":c["sid"],"point":c["point"],"range":c["range"],"document_range":c["document_range"],"marker":c["marker"]} for c in points if k in c["canonical"]] for k in used}
     save(a.out/"crosswalk.json",summary)
     return a.done({"unique":len(refs),"used":len(used),"points":len(points),"unused":summary["unused"]},[filename,"references.md","references.bib","crosswalk.json"])
 

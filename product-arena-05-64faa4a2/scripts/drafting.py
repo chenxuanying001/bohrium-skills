@@ -69,6 +69,10 @@ def compose(a,observations,checks):
     join=", " if english else "、"
     def label(k):
         return p.get("labels",{}).get(k,k.replace("_"," ") if english else LABEL.get(k,k))
+    def coordinate(seq):
+        if not english:
+            return "、".join(seq)
+        return " and ".join(seq) if len(seq)<=2 else ", ".join(seq[:-1])+", and "+seq[-1]
     def phrase(x):
         return clean(x)+("." if english else "。")
     def reserve(row,reason):
@@ -112,12 +116,23 @@ def compose(a,observations,checks):
                 value=str(chosen.get("value",""))
                 unit=chosen.get("unit") or ""
                 shown=(value+" "+str(unit)).strip()
-                pairs.append(f"{display} {shown}" if english else f"{display}为 {shown}")
+                if english:
+                    if display in {"learning rate","batch size","seed","random seed"}:
+                        pairs.append(f"a {display} of {shown}")
+                    elif display=="repeats" and not unit:
+                        pairs.append(shown+(" repetition" if shown=="1" else " repetitions"))
+                    else:
+                        pairs.append(f"{display} {shown}")
+                else:
+                    pairs.append(f"{display}为 {shown}")
             if pairs and len(pairs)==len(row.get("parameters",[])):
-                desc=join.join(pairs) if english or len(pairs)<2 else join.join(pairs[:-1])+"，"+pairs[-1]
+                desc=coordinate(pairs) if english or len(pairs)<2 else join.join(pairs[:-1])+"，"+pairs[-1]
                 row["text"]=phrase(f"Run {scope} used {desc}" if english else f"运行 {scope} 的{desc}")
             else:
                 reserve(row,"Confirm the effective parameters for this run" if english else "需确认本次运行采用的参数")
+            if row.get("pending_fields") and not row.get("missing"):
+                pending=join.join(row["pending_fields"])
+                row["text"]+=(" " if english else "")+phrase(f"The following settings remain unconfirmed for this run — {pending}" if english else f"{pending}的实际取值仍需确认")
         elif section=="dataset":
             selected=[s for s in checks if row.get("dataset",s["dataset"])==s["dataset"]]
             slots.append("splits")
@@ -126,7 +141,7 @@ def compose(a,observations,checks):
                 name=split["dataset"]
                 row["dataset"]=name
                 row.setdefault("refs",split.get("refs"))
-                counts=join.join(f"{label(k)}={n}" if english else f"{label(k)}为 {n} 条" for k,n in split["parts"].items())
+                counts=coordinate([f"{n} for "+{"train":"training","test":"testing","validation":"validation"}.get(k,label(k)) if english else f"{label(k)}为 {n} 条" for k,n in split["parts"].items()])
                 if split.get("version") and split.get("total") is not None and counts:
                     version=split["version"]
                     amount=split["total"]
@@ -165,6 +180,6 @@ def compose(a,observations,checks):
             reserve(row,"Verify source material for this section" if english else "请补充本段原始记录")
         marks.append({"operation":"compose_passage","id":item,"fields":slots,"pending":bool(row.get("missing"))})
     a.changes.extend(marks)
-    expanded={k:v for k,v in p.items() if k not in ("compose","recorded_run")}
+    expanded={k:v for k,v in p.items() if k not in ("compose","recorded_run","runs","design")}
     save(a.work/"expanded_methods.json",expanded)
     return marks

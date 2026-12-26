@@ -33,13 +33,15 @@ python -B "$S/graph.py" catalog "$W"
 1. 先对照 `paragraphs.jsonl`、论文清单、独立原件和汇总索引。根 DOI 与作者只能用于所属论文。同文不同文件不计作两篇。JATS 段落号不可改称 PDF 页码。明确要求独立篇目时将全部实际标识填入 required_sources，逐条引文都要有真实 source_id、paragraph_id 和最短充分原句。
 2. `relations` 指明 from、to 与方向。`nodes` 含 id、type、label、refs。合并别名或跨篇概念时给出 merge_basis。独立样品和模型实例保留不同 ID，用 separations 写出分开依据。对同名对象先按来源核实，逐篇检查 paper_coverage。
 3. `edges` 填 source、relation、target、condition、basis、refs。support 选 direct、secondary、inference、hypothesis。polarity 选 positive、negative、null、uncertain。区分指标、单位、人群、时间和基线，保留冲突与转述。
-4. `queries` 首先填案例原问题。无指定问题时可用至少三个独立检索核对图谱。按 source_id、paragraph_id、relation、condition、support 或方向检索，检查每条路径原句。脚本可能补充独立查询，逐条确认其科学意义。`supplementary_graph_check` 不能代替案例点名的问题。`suggest_queries: false` 可禁用补充。复读 `query_review.csv` 与 `queries.json`，对歧义与无结果说明边界。
+4. `queries` 首先填案例原问题。无指定问题时可用至少三个独立检索核对图谱。问及某篇论文的读数时指定 source_id，并核对每步原文。标有 cross_source_only 的路径没有共同来源，只能说明跨篇关联。保留原文对未检出、无统计学显著性或未报告的区分。按 source_id、paragraph_id、relation、condition、support 或方向检索，检查每条路径原句。脚本可能补充独立查询，逐条确认其科学意义。`supplementary_graph_check` 不能代替案例点名的问题。`suggest_queries: false` 可禁用补充。保留原问题的 question 字段，中文稿可在计划顶层指定 language 为 zh。先读 query_answers.md，核对路径方向、原文、限定与相反证据。按题意将直接回答写在相应证据前，保留有条件结论，切勿从连通性推断因果。复读 `query_review.csv` 与 `queries.json`，对歧义与无结果说明边界。
 
-### 按路径复核查询
+### 分开筛选命中与完整依据
 
-在 `query_review.csv` 中先按 query、path_index 分组，再按 hop 顺序读 walk_from、walk_to。反向检索沿目标走向来源，原始 source、target 始终保持文献关系方向。多条路径可以重复显示同一条公共边。按文件、论文或段落筛选时，`queries.json` 中每条边只带命中的证据。若 `partial_evidence` 为真，用 edge_id 回到 `graph.json` 的完整引文组核对表头和上下文，不能单凭筛选片段断言关系成立。
+用段落、文件或论文筛选时，`queries.json` 保留每条关系的全部 anchors。`selection.matched` 和 `selection.context` 是从 0 开始的下标，分别指向命中片段与需要回看的其余片段。若边 ID 位于 `context_required`，先通读原句组、限定和例外，再说明这一段能单独支持什么。关系的 support 属于整条边，单独命中的片段没有经过独立充分性判断。
 
-在作品根目录运行 `python -B examples/check_final.py` 可复跑本项合成回归。
+`query_review.csv` 按问题与边去重。用 matched_ids、context_ids 找到命中与旁证，按 walks_json 的 path、hop 还原每次经过的方向。同一边可能用于多条路径，原始 source 和 target 不变。新增论文后复查旧 ID、独立证据、冲突和未命中查询。
+
+在作品根目录运行 `python -B examples/check_candidate.py` 可复跑合成对照样例。
 
 ## 生成并核对
 
@@ -49,6 +51,8 @@ python -B "$S/graph.py" catalog "$W"
 python -B "$S/graph.py" "$W" "$W/plan.json" "$O"
 python -B "$S/deliver.py" draft "$C" "$O" "$W/draft.json"
 ```
+
+无特定文件要求时优先给读者 query_answers.md 与图谱。案例指定其他格式时，按其格式提交，保留证据定位和问题顺序。用 python -B examples/check_query_report.py 可从本包根目录复验路径、冲突和未命中说明。
 
 从 `graph.json` 的 paper_coverage、alignment_decisions 和 conflicts 回查两篇独立证据，逐题读 `queries.json` 的路径、证据与未知项。`evidence.csv` 一行对应一个节点或一条边的一处原句。节点、边另有 CSV 和可读入的 `graph.graphml`。导出前逐条核实直接关系、否定与比较条件，程序不能代替语义判断。
 

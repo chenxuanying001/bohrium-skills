@@ -45,11 +45,17 @@ python -B "$S/deliver.py" draft "$C" "$O" "$W/draft.json"
 
 比较 `audit.json` 中的 `required`、`filled`、`missing_ids` 和 `excluded_sources`。核对 `translation.md` 纯译文、`bilingual.md` 对照稿、`alignment.json` 中的来源与句子范围、`terms.csv` 术语数。术语按位置从长到短匹配，两个原词指向同一译名时不能共用一次命中。`review_claim_assignment` 提示术语附近的数值或语气可能换了对象，回看上下文判定。跨语言重排和同义改写也会触发提示，不能据此机械改译。`review_repeated_rendering` 指向同文件内相同原句的另一种译法，核实是否有语境依据。遇到“分别”、respectively、至少或至多，按原文列出每个对象和对应数值，不能只核对数字总数。仅需纯译文时，将主答复改为对应纯译文。
 
-## 复核每个句子的证据
+## 从译稿回查原句
 
-先对照原文标出“谁、在什么条件下、观察到什么、由哪条引文支持”，再读一次译文重建这四项。原文第一段若出现两句分别报告 4 ms [1] 和 9 ms [2]，译文把 9 ms 给了第一句，即使所有数字和引文都在，也要回到对应句修正。
+先完成整段译文，再按原文和译文各自的语序标记对象、公式和引文。自然译文可先讲结果再交代背景。不要为了让句号位置相同而拆断一个完整意思。优先检查标题、摘要、题注和结论中术语的同义与多义用法。术语或引文对应但数字错位时，回到原句更正所属对象。
 
-查看 `alignment.json` 中的 `sentence_alignment`。等句数时按位置比较，`source_record_span` 指向原记录，`before_span` 和 `after_span` 指向本行两侧，均从 0 开始且不含右端。用 `review_sentence_binding` 的 `differences` 定位发生移动的数值、公式、引文、术语或语气。合理调序需逐句给出对应关系。拆分或合并显示 `unpaired`，按含义人工对应。遇到 `review_document_anchors`，核对标题级别、链接目的地和 LaTeX 标签，保留可跳转的原始标识。
+默认按段填 `after`。对照稿在多句段落后附原句到译句的索引，句子序号从 1 开始计。程序优先用段内唯一的术语组合、引文、公式推定对应关系。索引中的“待核”表示缺少可靠标志，不能推定漏译。人工核实后，可在该行补充 `sentence_groups`，明确拆句、合句或调序。例如原句 1 和 2 合译，原句 3 提前时，写入
+
+```json
+[{"source":[3],"target":[1],"reason":"先说明观察结果"},{"source":[1,2],"target":[2],"reason":"合并实验背景和前提"}]
+```
+
+按 `alignment.json` 中的 `before_sentences`、`after_sentences` 核准句界，两侧每句各归一组。若 `review_sentence_evidence` 出现，先核实配对，再比较该组的数字、单位、引文与公式。组内 `source_spans` 定位原记录，`translation_spans` 定位纯译文文件，行级 `translation_span` 返回整行译文。字符区间从 0 开始，不含右端，按文本读取并将换行统一为 LF。
 
 ## 完成交付
 

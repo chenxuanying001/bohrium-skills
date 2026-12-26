@@ -54,6 +54,16 @@ def selected_edge(e,q):
     return any(all(p.get(k)==q[k] for k in ("file","source_id","paragraph_id") if k in q)
                for p in e["anchors"])
 
+def evidence_selection(edge,selectors):
+    """A query can locate a paragraph without proving the relation in isolation."""
+    pins=edge["anchors"]
+    hit=[i for i,p in enumerate(pins) if all(p.get(k)==v for k,v in selectors.items())]
+    positions=set(hit)
+    rest=[i for i in range(len(pins)) if i not in positions]
+    return {**edge,"selection":{"matched":hit,"context":rest,
+            "support_scope":"entire_edge","standalone_support":"not_assessed" if rest else "all_anchors_returned"}}
+
+
 def inspect_query(graph,q):
     if not isinstance(q,dict) or not any(k in q for k in OPTIONS if k not in ("depth","incoming")):
         return {"state":"unsupported_query","detail":"Provide an endpoint or evidence filter."}
@@ -62,12 +72,15 @@ def inspect_query(graph,q):
         return {"state":"unsupported_query","unknown_filters":unknown}
     try:
         depth=int(q.get("depth",1))
-        if depth<1 or depth>5 or isinstance(q.get("depth"),bool):
+        if depth<1 or depth>5 or isinstance(q.get("depth"),(bool,float)):
             raise ValueError
     except (ValueError,TypeError):
         return {"state":"unsupported_query","detail":"depth 1..5"}
     if "incoming" in q and not isinstance(q["incoming"],bool):
         return {"state":"unsupported_query","detail":"incoming must be boolean"}
+    for field in ("start","end"):
+        if field in q and (not isinstance(q[field],str) or not q[field].strip()):
+            return {"state":"unsupported_query","detail":"Use an entity ID, name or alias for "+field}
     ans=paths(graph,q)
     hits=ans.get("edges",[])+[e for path in ans.get("paths",[]) for e in path["edges"]]
     endpoint_ids={e[k] for e in hits for k in ("source","target")}
@@ -75,6 +88,13 @@ def inspect_query(graph,q):
         ans["nodes"]=[{k:n[k] for k in ("id","label","type","aliases","source_ids") if k in n}
                       for n in graph["nodes"] if n["id"] in endpoint_ids]
         ans["evidence_sources"]=selector_ids([p for e in hits for p in e["anchors"]])
+        scoped={e["id"]:e for e in hits if e.get("selection")}
+        if scoped:
+            ans["matched_sources"]=selector_ids([e["anchors"][i] for e in scoped.values()
+                                                  for i in e["selection"]["matched"]])
+            ans["context_required"]=sorted(k for k,e in scoped.items() if e["selection"]["context"])
+            if ans["context_required"]:
+                ans["evidence_note"]="Read all anchors for these edges. Support is not established by the selected excerpts alone."
     elif ans["state"]=="filtered":
         ans["state"]="no_supported_path"
     return ans
@@ -105,16 +125,9 @@ def paths(graph,q):
             return {"state":"ambiguous_or_unknown","options":options}
         end=options[0]
     chosen=sorted((e for e in edges if selected_edge(e,q)),key=lambda e:e["id"])
-    # Project both anchors and replayable references, leaving the canonical graph intact.
-    selectors={k:q[k] for k in ("file","source_id","paragraph_id") if k in q}
+    selectors={k:q[k] for k in ("source_id","paragraph_id","file") if k in q}
     if selectors:
-        projected=[]
-        for edge in chosen:
-            hits=[p for p in edge["anchors"] if all(p.get(k)==v for k,v in selectors.items())]
-            refs=[{k:p[k] for k in ("id","quote","start")} for p in hits]
-            projected.append({**edge,"anchors":hits,"refs":refs,"source_ids":selector_ids(hits),
-                              "all_anchor_count":len(edge["anchors"]),"partial_evidence":len(hits)<len(edge["anchors"])})
-        chosen=projected
+        chosen=[evidence_selection(e,selectors) for e in chosen]
     if start is None:
         return {"state":"filtered","edges":[e for e in chosen if not end or e["target"]==end]}
     adj=defaultdict(list)
@@ -136,7 +149,11 @@ def paths(graph,q):
                 continue
             path2,via2=path+[nxt],via+[e]
             if end is None or nxt==end:
-                results.append({"path":path2,"edges":via2})
+                row={"path":path2,"edges":via2}
+                sources=[set(edge.get("source_ids",[])) for edge in via2]
+                if len(via2)>1 and all(sources) and not set.intersection(*sources):
+                    row["cross_source_only"]=True
+                results.append(row)
             if len(via2)<depth and nxt!=end:
                 queue.append((path2,via2))
     return {"state":"truncated" if queue or limit<0 else ("found" if results else "no_supported_path"),"paths":results,
@@ -296,6 +313,8 @@ def build(a):
             a.issue(n,"query_"+ans["state"],q,"review")
         answers.append({"query":q,"result":ans})
     answer_review(a,answers)
+    from query_report import render
+    save(a.out/"query_answers.md",render(g,answers,p.get("language","")))
     save(a.out/"graph.json",g)
     save(a.out/"queries.json",answers)
     save(a.out/"graph.graphml",graphml(g))
@@ -306,7 +325,7 @@ def build(a):
          for kind,items in (("node",nodes.values()),("edge",edges)) for row in items for r in row["anchors"]])
     a.changes.extend(decisions)
     a.changes.append({"operation":"assemble_graph","nodes":len(nodes),"edges":len(edges),"rules":rules})
-    return a.done({"nodes":len(nodes),"edges":len(edges),"queries":len(answers),"conflicts":conflicts},["graph.json","graph.graphml","nodes.csv","edges.csv","queries.json","evidence.csv","query_review.csv"])
+    return a.done({"nodes":len(nodes),"edges":len(edges),"queries":len(answers),"conflicts":conflicts},["graph.json","graph.graphml","nodes.csv","edges.csv","queries.json","evidence.csv","query_review.csv","query_answers.md"])
 
 if __name__=="__main__":
     if sys.argv[1:2]==["catalog"]:

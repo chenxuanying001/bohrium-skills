@@ -1,0 +1,59 @@
+{
+  "language": "zh",
+  "required_routes": [
+    "台架试验",
+    "现场观测"
+  ],
+  "must_cite": [
+    "A",
+    "B"
+  ],
+  "comparisons": [
+    {
+      "id": "sampling",
+      "axis": "采样率",
+      "context": "要判断室内与室外观测能否直接比较，需要先核对采样率",
+      "studies": [
+        {
+          "work": "A",
+          "route": "台架试验",
+          "conditions": {
+            "场地": "室内",
+            "采样率": "10 Hz"
+          },
+          "limitation": "未覆盖室外场地",
+          "refs": "S00002",
+          "catalog": "S00001"
+        },
+        {
+          "work": "B",
+          "route": "现场观测",
+          "conditions": {
+            "场地": "室外",
+            "采样率": "5 Hz"
+          },
+          "limitation": "没有同一采样率下的室内对照",
+          "refs": "S00004",
+          "catalog": "S00003"
+        }
+      ],
+      "question": "固定采样率后，观测结果是否仍随场地而变",
+      "boundary": "所给的两项研究",
+      "response": {
+        "action": "在室内和室外均以 10 Hz 采样",
+        "stage": "planned",
+        "own": [
+          "S00005"
+        ],
+        "verification": "方案首行的采样率设定"
+      },
+      "frame": "在{场地}以 {采样率} 采样",
+      "reasoning": "两项条件同时改变，不能据此把差异单独归因于场地",
+      "requires_difference": [
+        "场地",
+        "采样率"
+      ],
+      "direct_question": true
+    }
+  ]
+}

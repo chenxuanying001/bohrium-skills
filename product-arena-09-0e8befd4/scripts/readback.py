@@ -3,7 +3,7 @@ from pathlib import Path
 from collections import Counter
 import json, sys
 from urllib.parse import quote
-from rdflib import Dataset, URIRef, RDF, Namespace
+from rdflib import Dataset, URIRef, RDF, RDFS, Namespace
 
 np=Namespace("http://www.nanopub.org/nschema#")
 ex=Namespace("urn:folio:v1:")
@@ -52,6 +52,34 @@ def verify(folder):
         for field in ("title","year","version","authors","doi","file","source_id"):
             if paper.get(field):
                 assert str(single(provenance,source,ex[field]))==str(paper[field])
+        for field,rel in (("support",ex.evidenceType),("basis",ex.justification),("confidence",ex.confidence)):
+            assert str(single(provenance,assertion.identifier,rel))==c[field]
+        authors=paper.get("authors") or []
+        expected_names=authors if isinstance(authors,list) else [authors]
+        actual_names=sorted((int(single(provenance,n,ex.position)),str(single(provenance,n,RDFS.label)))
+                            for n in provenance.objects(source,ex.author))
+        assert actual_names==list(enumerate(map(str,expected_names),1))
+        assert str(single(provenance,source,ex.sourceSha256))==paper["digest"]
+        focus=c.get("comparison_focus")
+        for i,pin in enumerate(c["anchors"]):
+            sel=urn(c["uid"]+":e"+str(i+1))
+            assert (assertion.identifier,ex.selector,sel) in provenance
+            assert single(provenance,sel,prov.wasDerivedFrom)==source
+            assert str(single(provenance,sel,ex.sourceSha256))==pin["source_sha256"]
+            assert str(single(provenance,sel,ex.part))==pin["id"]
+            assert str(single(provenance,sel,ex.exact))==pin["quote"]
+            for field in ("source_id","paragraph_id"):
+                if pin.get(field):
+                    assert str(single(provenance,sel,ex[field]))==pin[field]
+            points=list(provenance.objects(sel,ex.comparisonFocus))
+            if focus and focus["anchor_index"]==i:
+                assert len(points)==1 and focus["id"]==pin["id"]
+                assert pin["start"]<=focus["start"]<focus["end"]<=pin["end"]
+                assert pin["quote"][focus["start"]-pin["start"]:focus["end"]-pin["start"]]==focus["quote"]
+                for k,prop in (("start",ex.start),("end",ex.end),("quote",ex.exact)):
+                    assert str(single(provenance,points[0],prop))==str(focus[k])
+            else:
+                assert not points
         for subject,link,text,rows in (
             (assertion.identifier,ex.selector,ex.exact,c["anchors"]),
             (source,ex.metadataSelector,ex.metadataText,paper["metadata_anchors"])):

@@ -86,7 +86,7 @@ def propose(case,out):
             mapped.setdefault(k,main)
     if "result" not in mapped:
         mapped["result"]={"content":main,"files":files,**{k:v for k,v in data.items() if k in props.get("result",{}).get("properties",{})}}
-        if not main and data:
+        if data and (not main or "graph" in objects):
             mapped["result"].update({k:v for k,v in data.items() if k in ("nodes","edges","claims","cards","queries","points")})
     # A file named cards.json can hold {cards: [...], coverage: ...}.
     # Select the object or the array according to the current contract.

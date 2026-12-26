@@ -38,6 +38,14 @@ python -B "$S/citations.py" catalog "$W"
 
 原稿有编号表时，在 plan 根部写 `"old_numbers":{"2":"workA","3":"workB","4":"workC"}`，仅对确认是引用的标记加 `"resolve_old":true`。如 `{"sid":"S00001","match":"［２–４］","resolve_old":true}` 将按旧表展开，再去重、重排。用 support 逐键补充论据。范围缺键或非法时保留原标记并报错，不能只改一部分。刻意更改集合须给 keys 与 change_reason，整处删除用空 keys 和 delete_reason。检查 crosswalk.json 的 points、old_numbers、old_keys、canonical 和 citation_index。数组下标、区间数据与纯脚注须区分，绝不整稿无差别替换。
 
+## 核验正文、引文和文末表
+
+插入前先读被引用的论断和来源原句，确认对象、指标、适用条件与结论一致。把引用放在其支持的短语或分句旁。同段其他论断需要分别选证。一个键只剩题录时，将证据状态留为待核。原有引文无支持时保留记录，写明需作者核实之处。
+
+插入用 `where` 选择 `before` 或 `after`，`match` 取含义明确的邻接片段。例如在英文句末标点前插入可匹配最后几个词并选 `after`。中英文环境分别检查空格，删除旧标记后核查相邻标点。多次出现的词组用 `start` 指定位置。
+
+重排后读 `crosswalk.json`。在 `points` 中按 `anchor_range` 取原段落锚点，按 `document_range` 从最终正文取出 `marker`，删除位置返回空区间。再按 `citation_index` 反查该键的所有落点，按 `bibliography_index` 的 `file` 和 `range` 对照文末条目。区间按 LF 文本中的字符从 0 起计，不含右端。纯 LaTeX 的文末条目定位在 `references.md`，实际引用键另核对 `references.bib`。
+
 ## 生成并核对
 
 读取本包 `examples/plan.json` 学习接口，清除示例内容，用本案真实材料写 `/app/work/plan.json`。最小样例和常见异常见 `README.md` 与 `references/guide.md`。先完成有证据的核心部分，长任务分批保存。预留最后几轮核对题目和交付物。
@@ -66,11 +74,3 @@ python -B "$S/folio.py" check "$C" "$O/result.json"
 
 
 如须保留生成后的手工修改，先核对文件指纹和相关附件，再按 README.md 的 `--reviewed` 步骤记录改动。
-
-## 旧稿中已有键和页码
-
-在 citations 的单个点填写原句标识 sid、精确 match 和 "resolve_keys": true。支持单层可选注记的 \cite、\citep、\citet、\textcite、\parencite 等常用命令，以及 [@A; @B]。不要与 resolve_old 混用。每条引用仍须用 support 提供正文证据与关系，缺证据时保留待核状态。
-
-同一处多键按首现去重。转成 LaTeX 时保留命令、星号和页码，转换到其他样式遇到定位注记或叙述引用会停止该点替换，须手工保留定位词。更换来源要有 change_reason，清空要有 delete_reason。用 crosswalk.json 的 range 和 output_range 分别在同一段改前、改后文字按零起点左闭右开回读。
-
-从技能根目录执行 `python -B examples/check_final.py` 可离线复核，数据仅用于自检。
