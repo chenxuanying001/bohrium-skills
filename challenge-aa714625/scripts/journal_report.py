@@ -14,6 +14,33 @@ def journal_contract(spec):
     return {"width_mm","max_height_mm","format","file_name","max_file_size_mb"} <= raw.keys()
 
 
+def _journal_eps_resolutions(body):
+    """Read the two painted axis lengths, including native-image affine matrices."""
+    # Matplotlib emits [a b c d tx ty] concat, then sx sy scale. Native
+    # (unresampled) images often use unit scale and encode size in concat.
+    matrix = (1., 0., 0., 1., 0., 0.)
+    scale = None
+    resolutions = []
+    for raw in body.splitlines():
+        line = raw.strip()
+        if line == "gsave" or line == "grestore":
+            matrix, scale = (1., 0., 0., 1., 0., 0.), None
+        elif line.startswith("[") and line.endswith("] concat"):
+            values = line[1:-8].split()
+            if len(values) == 6:
+                matrix = tuple(map(float, values))
+        elif line.endswith(" scale") and len(line.split()) == 3:
+            sx, sy = map(float, line.split()[:2])
+            scale = abs(sx) * math.hypot(*matrix[:2]), abs(sy) * math.hypot(*matrix[2:4])
+        elif scale and " 8 " in line:
+            # A /DataString declaration may occur between scale and dimensions.
+            match = re.match(r"^(\d+)\s+(\d+)\s+8\s*\[", line)
+            if match and min(scale) > 0:
+                resolutions.append(min(72 * int(match[i+1]) / scale[i] for i in (0, 1)))
+                scale = None
+    return resolutions
+
+
 def journal_readback(path: Path, spec, full):
     """Measure the final bytes, independently of the requested canvas or drawing defaults."""
     raw=spec.raw
@@ -101,9 +128,9 @@ def journal_readback(path: Path, spec, full):
         if widths: minimum=min(widths)
         no_alpha=not re.search(r"\.(?:setopacityalpha|setshapealpha|setfillconstantalpha|setstrokeconstantalpha)\b",body)
         valid=bool(re.search(r"\b(?:moveto|lineto|curveto|stroke|fill|m|l)\b",body) and ("showpage" in body or "%%EOF" in body))
-        # Matplotlib EPS image blocks have an explicit user-space scale followed by integer dimensions.
-        for sx,sy,iw,ih in re.findall(r"([\d.]+)\s+([\d.]+)\s+scale\s+(\d+)\s+(\d+)\s+8\s+\[",body):
-            if min(float(sx),float(sy))>0: img_dpi.append(min(72*int(iw)/float(sx),72*int(ih)/float(sy)))
+        img_dpi = _journal_eps_resolutions(body)
+        if len(re.findall(r"\bcolorimage\b",body)) > len(img_dpi):
+            add("dpi",limit("dpi",">="),None,False)
     add("format",raw_format,seen,raw_format==seen and pages==1 and valid)
     add("width_mm",raw["width_mm"],round(width,6) if width else None,width and abs(width-target_width)<=0.5)
     add("height_mm",limit("max_height_mm","<="),round(height,6) if height else None,height and height<=max_height+1e-6)
@@ -115,7 +142,7 @@ def journal_readback(path: Path, spec, full):
         if raw.get("min_line_width_pt") is not None:
             add("min_line_width_pt",limit("min_line_width_pt",">="),round(minimum,6) if minimum is not None else None,
                 minimum is not None and minimum+1e-6>=float(raw["min_line_width_pt"]))
-        if img_dpi:
+        if img_dpi and "dpi" not in ck:
             add("dpi",limit("dpi",">="),round(min(img_dpi),5),min(img_dpi)+1e-6>=resolution)
     if raw.get("transparency_allowed") is False:
         add("transparency","none","none" if no_alpha else "present",no_alpha)

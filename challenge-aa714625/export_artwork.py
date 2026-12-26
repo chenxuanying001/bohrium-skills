@@ -585,6 +585,10 @@ def parse_spec_dict(raw: dict[str, Any]) -> ArtworkSpec:
     if cm_raw is None and isinstance(merged.get("color"), (str,dict)):
         cm_raw = merged["color"]
     cm_norm = _normalize_color_mode(cm_raw)
+    # In the 12-field journal interface color_mode applies only to TIFF.
+    # General-purpose CLI specifications may explicitly request vector conversion.
+    if target_format in ("PDF","EPS") and {"journal","file_name","width_mm","max_height_mm","max_file_size_mb","format"} <= raw.keys():
+        cm_norm = None
     color_mode = cm_norm or "RGB"
 
     _, comp_raw = _first_present(merged, ("compression", "tiff_compression", "compress"))
@@ -1399,6 +1403,47 @@ def apply_font_chain_to_figure(fig: matplotlib.figure.Figure, spec: ArtworkSpec,
                     txt.set_fontsize(spec.max_fontsize_pt)
 
 
+def _artwork_objects(fig):
+    """Include decoration patches not exposed as children on every Matplotlib release."""
+    seen = set()
+    for obj in fig.findobj():
+        embedded = ()
+        if isinstance(obj, mtext.Text):
+            embedded = (obj.get_bbox_patch(), getattr(obj, "arrow_patch", None))
+        for child in (obj, *embedded):
+            if child is not None and id(child) not in seen:
+                seen.add(id(child))
+                yield child
+
+
+def _white_rgba(values):
+    """Keep masked slots absent. Blend all other rows once, after color mapping."""
+    x = np.array(values, dtype=float, copy=True)
+    if x.size == 0:
+        return x
+    a = x[..., 3:4].copy()
+    x[..., :3] = x[..., :3] * a + (1.0 - a)
+    x[..., 3] = np.where(a[..., 0] > 0, 1., 0.)
+    return x
+
+
+def _mapped_on_white(art):
+    # A scalar mappable regenerates its colors at every draw. Apply the white
+    # blend at read time on this instance only, retaining data and colorbars.
+    if getattr(art, "_journal_mapped_white", False):
+        return
+    def capture(getter):
+        def resolved():
+            return _white_rgba(getter())
+        return resolved
+    for side in ("face", "edge"):
+        key = "get_" + side + "color"
+        wrapped = capture(getattr(art, key))
+        setattr(art, key, wrapped)
+        setattr(art, key+"s", wrapped)
+    art._journal_mapped_white = True
+
+
 def enforce_minimum_linewidth(fig: matplotlib.figure.Figure, min_lw_pt: float | None) -> dict[str, Any]:
     """Raise all positive visible vector stroke widths up to min_lw_pt."""
     if min_lw_pt is None or min_lw_pt <= 0:
@@ -1455,7 +1500,7 @@ def enforce_minimum_linewidth(fig: matplotlib.figure.Figure, min_lw_pt: float | 
                         if lw > 0 and lw + 1e-6 < min_lw_pt:
                             tl.set_linewidth(min_lw_pt)
 
-    for patch in fig.findobj(mpatches.Patch):
+    for patch in (x for x in _artwork_objects(fig) if isinstance(x, mpatches.Patch)):
         if patch is fig.patch or not patch.get_visible():
             continue
         lw = float(patch.get_linewidth())
@@ -1838,14 +1883,14 @@ def _rgba_to_gray_rgba(rgba: tuple[float, float, float, float]) -> tuple[float, 
 
 def _blend_on_white(rgba: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
     r, g, b, a = rgba
-    if a >= 0.999:
+    if a >= 1.0:
         return (r, g, b, 1.0)
     return (a * r + (1.0 - a), a * g + (1.0 - a), a * b + (1.0 - a), 1.0)
 
 
 def convert_figure_to_grayscale(fig: matplotlib.figure.Figure) -> None:
     """Convert all Matplotlib artists and colormaps to perceptual luminance grayscale."""
-    for patch in fig.findobj(mpatches.Patch):
+    for patch in (x for x in _artwork_objects(fig) if isinstance(x, mpatches.Patch)):
         fc = mcolors.to_rgba(patch.get_facecolor())
         if fc[3] > 0:
             patch.set_facecolor(_rgba_to_gray_rgba(fc))
@@ -1902,11 +1947,13 @@ def handle_figure_transparency(fig: matplotlib.figure.Figure, spec: ArtworkSpec)
     """Inspect semi-transparent artists and flatten or preserve transparency according to spec and format."""
     translucent_artists: list[Any] = []
 
-    for art in fig.findobj():
+    for art in _artwork_objects(fig):
         if not getattr(art, "get_visible", lambda: True)():
             continue
+        if isinstance(art, mcoll.Collection) and art.get_array() is not None:
+            art.update_scalarmappable()
         a = getattr(art, "get_alpha", lambda: None)()
-        if isinstance(a, (int, float)) and 0.0 < float(a) < 0.999:
+        if isinstance(a, (int, float)) and 0.0 < float(a) < 1.0:
             translucent_artists.append(art)
             continue
         if isinstance(art, (mtext.Text, mlines.Line2D)):
@@ -1918,13 +1965,13 @@ def handle_figure_transparency(fig: matplotlib.figure.Figure, spec: ArtworkSpec)
         elif isinstance(art, mpatches.Patch) and art is not fig.patch:
             fc = mcolors.to_rgba(art.get_facecolor())
             ec = mcolors.to_rgba(art.get_edgecolor())
-            if (0.0 < fc[3] < 0.999) or (0.0 < ec[3] < 0.999):
+            if (0.0 < fc[3] < 1.0) or (0.0 < ec[3] < 1.0):
                 translucent_artists.append(art)
         elif isinstance(art, mcoll.Collection):
             fcs = art.get_facecolor()
             ecs = art.get_edgecolor()
-            if (fcs is not None and any(0.0 < float(c[3]) < 0.999 for c in fcs)) or (
-                ecs is not None and any(0.0 < float(c[3]) < 0.999 for c in ecs)
+            if (fcs is not None and any(0.0 < float(c[3]) < 1.0 for c in fcs)) or (
+                ecs is not None and any(0.0 < float(c[3]) < 1.0 for c in ecs)
             ):
                 translucent_artists.append(art)
 
@@ -1986,7 +2033,10 @@ def _flatten_single_artist_color_on_white(art: Any) -> None:
     def _flat_unmultiplied(c: Any) -> tuple[float, float, float, float]:
         # Line2D.get_color() and Text.get_color() do not apply art.get_alpha() into c[3]
         r, g, b, a = mcolors.to_rgba(c)
-        eff_a = (a * a_mult) if a >= 0.999 else a
+        # Matplotlib applies explicit artist alpha in preference to RGBA.
+        eff_a = a_mult if alpha_val is not None else a
+        if isinstance(c, str) and c.lower() == "none":
+            eff_a = 0.0
         if eff_a <= 0.0:
             return (1.0, 1.0, 1.0, 0.0)
         return _blend_on_white((r, g, b, eff_a))
@@ -1995,22 +2045,23 @@ def _flatten_single_artist_color_on_white(art: Any) -> None:
         fc = mcolors.to_rgba(art.get_facecolor())
         ec = mcolors.to_rgba(art.get_edgecolor())
         art.set_alpha(None)
-        if fc[3] > 0:
-            art.set_facecolor(_flat_premultiplied(fc))
-        if ec[3] > 0:
-            art.set_edgecolor(_flat_premultiplied(ec))
+        art.set_facecolor(_flat_premultiplied(fc) if fc[3] else "none")
+        art.set_edgecolor(_flat_premultiplied(ec) if ec[3] else "none")
     elif isinstance(art, mlines.Line2D):
         c = mcolors.to_rgba(art.get_color())
         face, edge = art.get_markerfacecolor(), art.get_markeredgecolor()
         art.set_alpha(None)
-        art.set_color(_flat_unmultiplied(c))
+        art.set_color(_flat_unmultiplied(art.get_color()))
         if mcolors.is_color_like(face):
             art.set_markerfacecolor(_flat_unmultiplied(face))
         if mcolors.is_color_like(edge):
             art.set_markeredgecolor(_flat_unmultiplied(edge))
     elif isinstance(art, mcoll.Collection):
-        fcs = art.get_facecolor()
-        ecs = art.get_edgecolor()
+        if art.get_array() is not None:
+            _mapped_on_white(art)
+            return
+        fcs = np.array(art.get_facecolor(), copy=True)
+        ecs = np.array(art.get_edgecolor(), copy=True)
         art.set_alpha(None)
         if fcs is not None and len(fcs) > 0:
             art.set_facecolor([_flat_premultiplied(tuple(float(x) for x in c)) for c in fcs])
@@ -2019,7 +2070,7 @@ def _flatten_single_artist_color_on_white(art: Any) -> None:
     elif isinstance(art, mtext.Text):
         c = mcolors.to_rgba(art.get_color())
         art.set_alpha(None)
-        art.set_color(_flat_unmultiplied(c))
+        art.set_color(_flat_unmultiplied(art.get_color()))
 
 
 def _extract_plain_verifiable_segments(raw_label: str) -> list[str]:
@@ -3094,7 +3145,10 @@ def export_pdf(
 ) -> dict[str, Any]:
     keep_trans_bg = bool(spec.transparent_background and spec.allow_transparency is not False)
     pbuf = io.BytesIO()
-    with warnings.catch_warnings(record=True) as ws:
+    from contextlib import ExitStack
+    with warnings.catch_warnings(record=True) as ws, ExitStack() as stack:
+        if spec.allow_transparency is False:
+            _white_image_context(fig, stack, pdf_output=True)
         warnings.simplefilter("always")
         fig.savefig(
             pbuf,
@@ -3287,6 +3341,63 @@ class _ListLogHandler(logging.Handler):
         self.messages.append(record.getMessage())
 
 
+def _image_on_white(im, scalar=1.0):
+    """Composite renderer bytes once, including the alpha carried by unsampled images."""
+    rgba = np.asarray(im)
+    scalar = float(scalar)
+    if not rgba.size:
+        return im
+    if scalar == 1.0 and (rgba.shape[2] == 3 or rgba[..., 3].min() == 255):
+        return im
+    src = Image.fromarray(rgba).convert("RGBA")
+    if scalar != 1.0:
+        src.putalpha(src.getchannel("A").point([round(scalar * x) for x in range(256)]))
+    opaque = Image.alpha_composite(Image.new("RGBA", src.size, "white"), src)
+    return np.asarray(opaque)
+
+
+def _white_image_context(fig, stack, pdf_output=False):
+    """Only change image paint calls during EPS output. Keep vector layers intact."""
+    from unittest.mock import patch
+    from matplotlib.image import AxesImage
+
+    # When interpolation is 'none', unsampled output reads the original byte cache;
+    # separate per-pixel opacity would otherwise be skipped by this backend.
+    for artist in fig.findobj(AxesImage):
+        alpha = artist.get_alpha()
+        if np.ndim(alpha) and artist.get_interpolation() == "none":
+            raw = artist.get_array()
+            pixels = artist.to_rgba(raw, bytes=True, norm=(raw.ndim == 2)).copy()
+            pixels[..., 3] = np.rint(pixels[..., 3] * np.asarray(alpha, dtype=float)).astype(np.uint8)
+            stack.enter_context(patch.object(artist, "_imcache", pixels))
+
+    # Scope adaptation to this save and this renderer instance. draw_image
+    # selects the sampled or native path after the axes transform is known.
+    previous_draw = fig.draw
+    def white_draw(renderer, *args, **kwargs):
+        vector = getattr(renderer, "_vector_renderer", renderer)
+        expected = "RendererPdf" if pdf_output else "RendererPS"
+        if not any(c.__name__ == expected for c in type(vector).__mro__):
+            return previous_draw(renderer, *args, **kwargs)
+        original = vector.draw_image
+        def draw_image(gc, x, y, im, transform=None):
+            # Sampled images already contain the artist alpha. Native images
+            # carry per-pixel alpha and scalar alpha separately in the context.
+            scalar = gc.get_alpha() if transform is not None else 1.0
+            im = _image_on_white(im, scalar if scalar is not None else 1.0)
+            # Do not alter the caller's graphics context or reuse scalar opacity.
+            local = vector.new_gc()
+            local.copy_properties(gc)
+            local.set_alpha(1.0)
+            try:
+                return original(local, x, y, im, transform)
+            finally:
+                local.restore()
+        with patch.object(vector, "draw_image", draw_image):
+            return previous_draw(renderer, *args, **kwargs)
+    stack.enter_context(patch.object(fig, "draw", white_draw))
+
+
 def export_eps(
     fig: matplotlib.figure.Figure,
     spec: ArtworkSpec,
@@ -3297,7 +3408,9 @@ def export_eps(
     handler = _ListLogHandler()
     ps_logger.addHandler(handler)
     try:
-        with warnings.catch_warnings(record=True) as ws:
+        from contextlib import ExitStack
+        with warnings.catch_warnings(record=True) as ws, ExitStack() as stack:
+            _white_image_context(fig, stack)
             warnings.simplefilter("always")
             fig.savefig(
                 ebuf,
@@ -4598,6 +4711,33 @@ def journal_contract(spec):
     return {"width_mm","max_height_mm","format","file_name","max_file_size_mb"} <= raw.keys()
 
 
+def _journal_eps_resolutions(body):
+    """Read the two painted axis lengths, including native-image affine matrices."""
+    # Matplotlib emits [a b c d tx ty] concat, then sx sy scale. Native
+    # (unresampled) images often use unit scale and encode size in concat.
+    matrix = (1., 0., 0., 1., 0., 0.)
+    scale = None
+    resolutions = []
+    for raw in body.splitlines():
+        line = raw.strip()
+        if line == "gsave" or line == "grestore":
+            matrix, scale = (1., 0., 0., 1., 0., 0.), None
+        elif line.startswith("[") and line.endswith("] concat"):
+            values = line[1:-8].split()
+            if len(values) == 6:
+                matrix = tuple(map(float, values))
+        elif line.endswith(" scale") and len(line.split()) == 3:
+            sx, sy = map(float, line.split()[:2])
+            scale = abs(sx) * math.hypot(*matrix[:2]), abs(sy) * math.hypot(*matrix[2:4])
+        elif scale and " 8 " in line:
+            # A /DataString declaration may occur between scale and dimensions.
+            match = re.match(r"^(\d+)\s+(\d+)\s+8\s*\[", line)
+            if match and min(scale) > 0:
+                resolutions.append(min(72 * int(match[i+1]) / scale[i] for i in (0, 1)))
+                scale = None
+    return resolutions
+
+
 def journal_readback(path: Path, spec, full):
     """Measure the final bytes, independently of the requested canvas or drawing defaults."""
     raw=spec.raw
@@ -4685,9 +4825,9 @@ def journal_readback(path: Path, spec, full):
         if widths: minimum=min(widths)
         no_alpha=not re.search(r"\.(?:setopacityalpha|setshapealpha|setfillconstantalpha|setstrokeconstantalpha)\b",body)
         valid=bool(re.search(r"\b(?:moveto|lineto|curveto|stroke|fill|m|l)\b",body) and ("showpage" in body or "%%EOF" in body))
-        # Matplotlib EPS image blocks have an explicit user-space scale followed by integer dimensions.
-        for sx,sy,iw,ih in re.findall(r"([\d.]+)\s+([\d.]+)\s+scale\s+(\d+)\s+(\d+)\s+8\s+\[",body):
-            if min(float(sx),float(sy))>0: img_dpi.append(min(72*int(iw)/float(sx),72*int(ih)/float(sy)))
+        img_dpi = _journal_eps_resolutions(body)
+        if len(re.findall(r"\bcolorimage\b",body)) > len(img_dpi):
+            add("dpi",limit("dpi",">="),None,False)
     add("format",raw_format,seen,raw_format==seen and pages==1 and valid)
     add("width_mm",raw["width_mm"],round(width,6) if width else None,width and abs(width-target_width)<=0.5)
     add("height_mm",limit("max_height_mm","<="),round(height,6) if height else None,height and height<=max_height+1e-6)
@@ -4699,7 +4839,7 @@ def journal_readback(path: Path, spec, full):
         if raw.get("min_line_width_pt") is not None:
             add("min_line_width_pt",limit("min_line_width_pt",">="),round(minimum,6) if minimum is not None else None,
                 minimum is not None and minimum+1e-6>=float(raw["min_line_width_pt"]))
-        if img_dpi:
+        if img_dpi and "dpi" not in ck:
             add("dpi",limit("dpi",">="),round(min(img_dpi),5),min(img_dpi)+1e-6>=resolution)
     if raw.get("transparency_allowed") is False:
         add("transparency","none","none" if no_alpha else "present",no_alpha)

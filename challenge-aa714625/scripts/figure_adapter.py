@@ -301,6 +301,47 @@ def apply_font_chain_to_figure(fig: matplotlib.figure.Figure, spec: ArtworkSpec,
                     txt.set_fontsize(spec.max_fontsize_pt)
 
 
+def _artwork_objects(fig):
+    """Include decoration patches not exposed as children on every Matplotlib release."""
+    seen = set()
+    for obj in fig.findobj():
+        embedded = ()
+        if isinstance(obj, mtext.Text):
+            embedded = (obj.get_bbox_patch(), getattr(obj, "arrow_patch", None))
+        for child in (obj, *embedded):
+            if child is not None and id(child) not in seen:
+                seen.add(id(child))
+                yield child
+
+
+def _white_rgba(values):
+    """Keep masked slots absent. Blend all other rows once, after color mapping."""
+    x = np.array(values, dtype=float, copy=True)
+    if x.size == 0:
+        return x
+    a = x[..., 3:4].copy()
+    x[..., :3] = x[..., :3] * a + (1.0 - a)
+    x[..., 3] = np.where(a[..., 0] > 0, 1., 0.)
+    return x
+
+
+def _mapped_on_white(art):
+    # A scalar mappable regenerates its colors at every draw. Apply the white
+    # blend at read time on this instance only, retaining data and colorbars.
+    if getattr(art, "_journal_mapped_white", False):
+        return
+    def capture(getter):
+        def resolved():
+            return _white_rgba(getter())
+        return resolved
+    for side in ("face", "edge"):
+        key = "get_" + side + "color"
+        wrapped = capture(getattr(art, key))
+        setattr(art, key, wrapped)
+        setattr(art, key+"s", wrapped)
+    art._journal_mapped_white = True
+
+
 def enforce_minimum_linewidth(fig: matplotlib.figure.Figure, min_lw_pt: float | None) -> dict[str, Any]:
     """Raise all positive visible vector stroke widths up to min_lw_pt."""
     if min_lw_pt is None or min_lw_pt <= 0:
@@ -357,7 +398,7 @@ def enforce_minimum_linewidth(fig: matplotlib.figure.Figure, min_lw_pt: float | 
                         if lw > 0 and lw + 1e-6 < min_lw_pt:
                             tl.set_linewidth(min_lw_pt)
 
-    for patch in fig.findobj(mpatches.Patch):
+    for patch in (x for x in _artwork_objects(fig) if isinstance(x, mpatches.Patch)):
         if patch is fig.patch or not patch.get_visible():
             continue
         lw = float(patch.get_linewidth())
@@ -740,14 +781,14 @@ def _rgba_to_gray_rgba(rgba: tuple[float, float, float, float]) -> tuple[float, 
 
 def _blend_on_white(rgba: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
     r, g, b, a = rgba
-    if a >= 0.999:
+    if a >= 1.0:
         return (r, g, b, 1.0)
     return (a * r + (1.0 - a), a * g + (1.0 - a), a * b + (1.0 - a), 1.0)
 
 
 def convert_figure_to_grayscale(fig: matplotlib.figure.Figure) -> None:
     """Convert all Matplotlib artists and colormaps to perceptual luminance grayscale."""
-    for patch in fig.findobj(mpatches.Patch):
+    for patch in (x for x in _artwork_objects(fig) if isinstance(x, mpatches.Patch)):
         fc = mcolors.to_rgba(patch.get_facecolor())
         if fc[3] > 0:
             patch.set_facecolor(_rgba_to_gray_rgba(fc))
@@ -804,11 +845,13 @@ def handle_figure_transparency(fig: matplotlib.figure.Figure, spec: ArtworkSpec)
     """Inspect semi-transparent artists and flatten or preserve transparency according to spec and format."""
     translucent_artists: list[Any] = []
 
-    for art in fig.findobj():
+    for art in _artwork_objects(fig):
         if not getattr(art, "get_visible", lambda: True)():
             continue
+        if isinstance(art, mcoll.Collection) and art.get_array() is not None:
+            art.update_scalarmappable()
         a = getattr(art, "get_alpha", lambda: None)()
-        if isinstance(a, (int, float)) and 0.0 < float(a) < 0.999:
+        if isinstance(a, (int, float)) and 0.0 < float(a) < 1.0:
             translucent_artists.append(art)
             continue
         if isinstance(art, (mtext.Text, mlines.Line2D)):
@@ -820,13 +863,13 @@ def handle_figure_transparency(fig: matplotlib.figure.Figure, spec: ArtworkSpec)
         elif isinstance(art, mpatches.Patch) and art is not fig.patch:
             fc = mcolors.to_rgba(art.get_facecolor())
             ec = mcolors.to_rgba(art.get_edgecolor())
-            if (0.0 < fc[3] < 0.999) or (0.0 < ec[3] < 0.999):
+            if (0.0 < fc[3] < 1.0) or (0.0 < ec[3] < 1.0):
                 translucent_artists.append(art)
         elif isinstance(art, mcoll.Collection):
             fcs = art.get_facecolor()
             ecs = art.get_edgecolor()
-            if (fcs is not None and any(0.0 < float(c[3]) < 0.999 for c in fcs)) or (
-                ecs is not None and any(0.0 < float(c[3]) < 0.999 for c in ecs)
+            if (fcs is not None and any(0.0 < float(c[3]) < 1.0 for c in fcs)) or (
+                ecs is not None and any(0.0 < float(c[3]) < 1.0 for c in ecs)
             ):
                 translucent_artists.append(art)
 
@@ -888,7 +931,10 @@ def _flatten_single_artist_color_on_white(art: Any) -> None:
     def _flat_unmultiplied(c: Any) -> tuple[float, float, float, float]:
         # Line2D.get_color() and Text.get_color() do not apply art.get_alpha() into c[3]
         r, g, b, a = mcolors.to_rgba(c)
-        eff_a = (a * a_mult) if a >= 0.999 else a
+        # Matplotlib applies explicit artist alpha in preference to RGBA.
+        eff_a = a_mult if alpha_val is not None else a
+        if isinstance(c, str) and c.lower() == "none":
+            eff_a = 0.0
         if eff_a <= 0.0:
             return (1.0, 1.0, 1.0, 0.0)
         return _blend_on_white((r, g, b, eff_a))
@@ -897,22 +943,23 @@ def _flatten_single_artist_color_on_white(art: Any) -> None:
         fc = mcolors.to_rgba(art.get_facecolor())
         ec = mcolors.to_rgba(art.get_edgecolor())
         art.set_alpha(None)
-        if fc[3] > 0:
-            art.set_facecolor(_flat_premultiplied(fc))
-        if ec[3] > 0:
-            art.set_edgecolor(_flat_premultiplied(ec))
+        art.set_facecolor(_flat_premultiplied(fc) if fc[3] else "none")
+        art.set_edgecolor(_flat_premultiplied(ec) if ec[3] else "none")
     elif isinstance(art, mlines.Line2D):
         c = mcolors.to_rgba(art.get_color())
         face, edge = art.get_markerfacecolor(), art.get_markeredgecolor()
         art.set_alpha(None)
-        art.set_color(_flat_unmultiplied(c))
+        art.set_color(_flat_unmultiplied(art.get_color()))
         if mcolors.is_color_like(face):
             art.set_markerfacecolor(_flat_unmultiplied(face))
         if mcolors.is_color_like(edge):
             art.set_markeredgecolor(_flat_unmultiplied(edge))
     elif isinstance(art, mcoll.Collection):
-        fcs = art.get_facecolor()
-        ecs = art.get_edgecolor()
+        if art.get_array() is not None:
+            _mapped_on_white(art)
+            return
+        fcs = np.array(art.get_facecolor(), copy=True)
+        ecs = np.array(art.get_edgecolor(), copy=True)
         art.set_alpha(None)
         if fcs is not None and len(fcs) > 0:
             art.set_facecolor([_flat_premultiplied(tuple(float(x) for x in c)) for c in fcs])
@@ -921,7 +968,7 @@ def _flatten_single_artist_color_on_white(art: Any) -> None:
     elif isinstance(art, mtext.Text):
         c = mcolors.to_rgba(art.get_color())
         art.set_alpha(None)
-        art.set_color(_flat_unmultiplied(c))
+        art.set_color(_flat_unmultiplied(art.get_color()))
 
 
 def _extract_plain_verifiable_segments(raw_label: str) -> list[str]:

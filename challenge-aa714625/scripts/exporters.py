@@ -280,7 +280,10 @@ def export_pdf(
 ) -> dict[str, Any]:
     keep_trans_bg = bool(spec.transparent_background and spec.allow_transparency is not False)
     pbuf = io.BytesIO()
-    with warnings.catch_warnings(record=True) as ws:
+    from contextlib import ExitStack
+    with warnings.catch_warnings(record=True) as ws, ExitStack() as stack:
+        if spec.allow_transparency is False:
+            _white_image_context(fig, stack, pdf_output=True)
         warnings.simplefilter("always")
         fig.savefig(
             pbuf,
@@ -473,6 +476,63 @@ class _ListLogHandler(logging.Handler):
         self.messages.append(record.getMessage())
 
 
+def _image_on_white(im, scalar=1.0):
+    """Composite renderer bytes once, including the alpha carried by unsampled images."""
+    rgba = np.asarray(im)
+    scalar = float(scalar)
+    if not rgba.size:
+        return im
+    if scalar == 1.0 and (rgba.shape[2] == 3 or rgba[..., 3].min() == 255):
+        return im
+    src = Image.fromarray(rgba).convert("RGBA")
+    if scalar != 1.0:
+        src.putalpha(src.getchannel("A").point([round(scalar * x) for x in range(256)]))
+    opaque = Image.alpha_composite(Image.new("RGBA", src.size, "white"), src)
+    return np.asarray(opaque)
+
+
+def _white_image_context(fig, stack, pdf_output=False):
+    """Only change image paint calls during EPS output. Keep vector layers intact."""
+    from unittest.mock import patch
+    from matplotlib.image import AxesImage
+
+    # When interpolation is 'none', unsampled output reads the original byte cache;
+    # separate per-pixel opacity would otherwise be skipped by this backend.
+    for artist in fig.findobj(AxesImage):
+        alpha = artist.get_alpha()
+        if np.ndim(alpha) and artist.get_interpolation() == "none":
+            raw = artist.get_array()
+            pixels = artist.to_rgba(raw, bytes=True, norm=(raw.ndim == 2)).copy()
+            pixels[..., 3] = np.rint(pixels[..., 3] * np.asarray(alpha, dtype=float)).astype(np.uint8)
+            stack.enter_context(patch.object(artist, "_imcache", pixels))
+
+    # Scope adaptation to this save and this renderer instance. draw_image
+    # selects the sampled or native path after the axes transform is known.
+    previous_draw = fig.draw
+    def white_draw(renderer, *args, **kwargs):
+        vector = getattr(renderer, "_vector_renderer", renderer)
+        expected = "RendererPdf" if pdf_output else "RendererPS"
+        if not any(c.__name__ == expected for c in type(vector).__mro__):
+            return previous_draw(renderer, *args, **kwargs)
+        original = vector.draw_image
+        def draw_image(gc, x, y, im, transform=None):
+            # Sampled images already contain the artist alpha. Native images
+            # carry per-pixel alpha and scalar alpha separately in the context.
+            scalar = gc.get_alpha() if transform is not None else 1.0
+            im = _image_on_white(im, scalar if scalar is not None else 1.0)
+            # Do not alter the caller's graphics context or reuse scalar opacity.
+            local = vector.new_gc()
+            local.copy_properties(gc)
+            local.set_alpha(1.0)
+            try:
+                return original(local, x, y, im, transform)
+            finally:
+                local.restore()
+        with patch.object(vector, "draw_image", draw_image):
+            return previous_draw(renderer, *args, **kwargs)
+    stack.enter_context(patch.object(fig, "draw", white_draw))
+
+
 def export_eps(
     fig: matplotlib.figure.Figure,
     spec: ArtworkSpec,
@@ -483,7 +543,9 @@ def export_eps(
     handler = _ListLogHandler()
     ps_logger.addHandler(handler)
     try:
-        with warnings.catch_warnings(record=True) as ws:
+        from contextlib import ExitStack
+        with warnings.catch_warnings(record=True) as ws, ExitStack() as stack:
+            _white_image_context(fig, stack)
             warnings.simplefilter("always")
             fig.savefig(
                 ebuf,

@@ -34,3 +34,9 @@ python -B examples/check_duplicate.py . ../s06-check-duplicates
 ```
 
 EPS 采用文件结构和绘图指令核验，没有外部渲染结果。原图集中使用外置标签、非标准字体、嵌入低像素图或复杂透明遮罩时应额外人工复核。
+
+## Extra file checks
+
+Run `python -B examples/check_blends.py` for a standalone PDF export and `python -B examples/check_eps_pixels.py` for five EPS pixel and resolution checks. The latter reads the image payload and transform in Matplotlib EPS output. Nothing in the tests needs a network connection.
+
+Run `python -B examples/check_native_pdf.py` to check native raster pixels, scalar and per-pixel alpha, vector strokes, text and reported DPI in PDF outputs. The PDF and EPS adapters use scoped image handling on the current renderer. The original draw methods are restored after the save operation.

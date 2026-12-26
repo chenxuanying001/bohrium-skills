@@ -581,6 +581,10 @@ def parse_spec_dict(raw: dict[str, Any]) -> ArtworkSpec:
     if cm_raw is None and isinstance(merged.get("color"), (str,dict)):
         cm_raw = merged["color"]
     cm_norm = _normalize_color_mode(cm_raw)
+    # In the 12-field journal interface color_mode applies only to TIFF.
+    # General-purpose CLI specifications may explicitly request vector conversion.
+    if target_format in ("PDF","EPS") and {"journal","file_name","width_mm","max_height_mm","max_file_size_mb","format"} <= raw.keys():
+        cm_norm = None
     color_mode = cm_norm or "RGB"
 
     _, comp_raw = _first_present(merged, ("compression", "tiff_compression", "compress"))
