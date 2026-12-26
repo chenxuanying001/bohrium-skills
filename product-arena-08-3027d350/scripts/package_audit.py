@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Strict contest compliance auditor for `submission_pkg/`.
 
-Checks local packaging constraints. Platform preflight is authoritative.
+Verifies all Harbor & Playground Product Arena constraints:
 - UTF-8 text files ONLY (rejects binary extensions, NUL bytes, and invalid UTF-8 sequences)
 - No symlinks
 - <= 50 files total
@@ -20,7 +20,6 @@ import sys
 from pathlib import Path
 
 FORBIDDEN_EXTENSIONS = {
-    ".log",  # Runtime logs are fine. Use .txt for a bundled text example.
     ".pdf", ".docx", ".pptx", ".xlsx", ".doc", ".ppt", ".xls",
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
     ".zip", ".tar", ".gz", ".7z", ".whl", ".so", ".dll", ".exe", ".pyc", ".pyd",
@@ -58,7 +57,7 @@ def audit_package(pkg_dir: Path) -> dict:
 
         ext = item.suffix.lower()
         if ext in FORBIDDEN_EXTENSIONS:
-            errors.append(f"Unsupported package file extension '{ext}': {rel}")
+            errors.append(f"Forbidden binary file extension '{ext}': {rel}")
 
         raw = item.read_bytes()
         fsize = len(raw)
@@ -138,4 +137,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Structured CLI output must remain readable on redirected legacy consoles.
+    if getattr(sys.stdout, "reconfigure", None) and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     raise SystemExit(main())

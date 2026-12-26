@@ -16,6 +16,8 @@ Capabilities:
 from __future__ import annotations
 
 import html
+import math
+import tempfile
 import re
 import shutil
 import subprocess
@@ -37,7 +39,7 @@ _ORDINARY_PROSE_WORD_RE = re.compile(r"\b[A-Za-z]{5,}\b")
 _EQ_NUM_ONLY_RE = re.compile(r"^\s*\((\d+[a-zA-Z]?|[IVX]+)\)\s*$")
 _EQ_TRAIL_RE = re.compile(r"^(.*?)\s*\((\d+[a-zA-Z]?|[IVX]+)\)\s*$")
 _TABLE_CAPTION_NEAR_RE = re.compile(
-    r"^\s*(Table|Tbl\.|表)\s*(\d+[A-Za-z]?|[IVX]+)\s*(\(\s*Continued\s*\)|\(cont\.?\)|续表)?",
+    r"^\s*(Table|Tbl\.|续表|表)\s*(\d+[A-Za-z]?|[IVX]+)\s*(\(\s*Continued\s*\)|\(cont\.?\)|续表)?",
     re.IGNORECASE,
 )
 
@@ -95,7 +97,7 @@ def _render_crop_png(
     dpi: int = 300,
     caps: dict[str, Any] | None = None,
 ) -> bool:
-    """Render a page or bounding-box crop to PNG via PyMuPDF or Poppler pdftoppm."""
+    """Use PyMuPDF when available, then Poppler or PDFium. Validate fresh outputs."""
     out_png.parent.mkdir(parents=True, exist_ok=True)
     if page is not None:
         try:
@@ -110,22 +112,58 @@ def _render_crop_png(
                     min(r.x1, bbox[2] + pad),
                     min(r.y1, bbox[3] + pad),
                 )
-            pix = page.get_pixmap(dpi=dpi, clip=clip, alpha=False)
+            try:
+                pix = page.get_pixmap(dpi=dpi, clip=clip, alpha=False)
+            except TypeError:
+                pix = page.get_pixmap(matrix=fitz.Matrix(dpi/72, dpi/72), clip=clip, alpha=False)
             pix.save(str(out_png))
             return out_png.is_file()
         except Exception:
             pass
 
-    pdftoppm = (caps or {}).get("cli_tools", {}).get("pdftoppm") or shutil.which("pdftoppm")
-    if pdftoppm:
-        prefix = out_png.with_suffix("")
-        proc = subprocess.run(
-            [pdftoppm, "-png", "-r", str(dpi), "-singlefile", "-f", str(page_num), "-l", str(page_num), str(pdf_path), str(prefix)],
-            capture_output=True,
-            timeout=45,
-        )
-        return proc.returncode == 0 and out_png.is_file()
-    return False
+    def pdfium_crop() -> bool:
+        mods=(caps or {}).get("python_modules", {})
+        if not (mods.get("pypdfium2") and mods.get("pillow")):
+            return False
+        try:
+            from contextlib import closing
+            import pypdfium2 as pdfium
+            with closing(pdfium.PdfDocument(str(pdf_path))) as doc, closing(doc[page_num-1]) as pg:
+                w,h=pg.get_size()
+                cut=(0,0,0,0) if not bbox else (max(0,bbox[0]-4),max(0,h-bbox[3]-4),
+                                                max(0,w-bbox[2]-4),max(0,bbox[1]-4))
+                with closing(pg.render(scale=dpi/72.0,crop=cut)) as bmp:
+                    with bmp.to_pil() as img:
+                        img.save(out_png,format="PNG")
+            return out_png.is_file()
+        except Exception:
+            return False
+    path = (caps or {}).get("cli_tools", {}).get("pdftoppm") or shutil.which("pdftoppm")
+    if not path:
+        return pdfium_crop()
+    # Clip in physical pixels. An old PNG is never reused as a new observation.
+    cmd = [path, "-png", "-r", str(dpi), "-singlefile", "-f", str(page_num), "-l", str(page_num)]
+    if bbox:
+        scale = dpi / 72.0
+        x = max(0, math.floor((bbox[0]-4)*scale))
+        y = max(0, math.floor((bbox[1]-4)*scale))
+        w = max(1, math.ceil((bbox[2]+4)*scale)-x)
+        h = max(1, math.ceil((bbox[3]+4)*scale)-y)
+        cmd.extend(["-x", str(x), "-y", str(y), "-W", str(w), "-H", str(h)])
+    try:
+        with tempfile.TemporaryDirectory(dir=out_png.parent) as tmp:
+            target = Path(tmp) / "render"
+            proc = subprocess.run(cmd+[str(pdf_path.resolve()),str(target)],capture_output=True,timeout=45)
+            png = target.with_suffix(".png")
+            if proc.returncode or not png.is_file():
+                return pdfium_crop()
+            with png.open("rb") as image:
+                if image.read(8) != b"\x89PNG\r\n\x1a\n":
+                    return pdfium_crop()
+            png.replace(out_png)
+            return True
+    except (OSError, subprocess.SubprocessError):
+        return pdfium_crop()
 
 
 def _extract_vector_segments(page: Any) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
@@ -207,7 +245,7 @@ def _find_nearby_caption(page_dict: dict[str, Any], tbox: list[float]) -> tuple[
         for ln in blk.get("lines", []):
             lb = ln.get("bbox", [0, 0, 0, 0])
             x_overlap = min(tbox[2], float(lb[2])) - max(tbox[0], float(lb[0]))
-            if x_overlap < 25.0:
+            if x_overlap < min(25.0, 0.5 * max(1, lb[2]-lb[0])):
                 continue
             txt = normalize_pdf_text("".join(sp.get("text", "") for sp in ln.get("spans", []))).strip()
             if not txt:
@@ -341,9 +379,8 @@ def extract_tables_from_pdf(
     if profile.get("locked") or not profile.get("exists"):
         return [], [], {}
 
-    fitz = get_pymupdf()
+    fitz = get_pymupdf(profile)
     tables: list[dict[str, Any]] = []
-    page_heights = {}
     table_bboxes_by_page: dict[int, list[list[float]]] = {}
     crops_dir = work_dir / "crops"
 
@@ -357,7 +394,6 @@ def extract_tables_from_pdf(
             p_num = int(pinfo["page"])
             printed_label = pinfo.get("printed_page_label")
             page = doc[p_idx]
-            page_heights[p_num] = float(page.rect.height)
             page_dict = page.get_text("dict")
             h_segs, v_segs = _extract_vector_segments(page)
             tboxes = _group_segments_into_table_boxes(h_segs, v_segs)
@@ -485,7 +521,9 @@ def extract_tables_from_pdf(
                 p_num = int(pinfo["page"])
                 printed_label = pinfo.get("printed_page_label")
                 page = pdf.pages[p_idx]
+                from table_geometry import prepare_grid, caption_lines
                 found_tbls = page.find_tables() or []
+                captions = caption_lines(page) if found_tbls else {}
                 for t_i, ft in enumerate(found_tbls, start=1):
                     raw_rows = ft.extract() or []
                     if len(raw_rows) < 2 or not raw_rows[0]:
@@ -493,11 +531,8 @@ def extract_tables_from_pdf(
                     n_rows = len(raw_rows)
                     n_cols = max(len(r) for r in raw_rows)
                     tbox = [round(float(v), 2) for v in ft.bbox]
-                    cells = []
-                    for r_idx, row in enumerate(raw_rows):
-                        for c_idx in range(n_cols):
-                            val = normalize_pdf_text(str(row[c_idx] or "")).strip() if c_idx < len(row) and row[c_idx] is not None else ""
-                            cells.append({"row": r_idx, "col": c_idx, "row_span": 1, "col_span": 1, "bbox": tbox, "text": val, "page": p_num})
+                    cells, warnings = prepare_grid(ft, raw_rows, p_num)
+                    caption, number, is_cont = _find_nearby_caption(captions, tbox)
                     html_str, md_str, expanded_grid = _render_table_html_and_markdown(cells, n_rows, n_cols)
                     table_id = f"{doc_prefix}_p{p_num}_table_{t_i:02d}"
                     crop_ok = _render_crop_png(None, pdf_path, p_num, tbox, crops_dir / f"{table_id}.png", dpi=250, caps=caps)
@@ -505,26 +540,27 @@ def extract_tables_from_pdf(
                     tables.append({
                         "doc_id": profile["doc_id"],
                         "table_id": table_id,
-                        "table_number": None,
-                        "caption": None,
-                        "is_continuation_part": False,
+                        "table_number": number,
+                        "caption": caption,
+                        "is_continuation_part": is_cont,
                         "page": p_num,
                         "pdf_page_index": p_idx,
                         "printed_page_label": printed_label,
                         "bbox": tbox,
                         "n_rows": n_rows,
                         "n_cols": n_cols,
-                        "has_merged_cells": False,
+                        "has_merged_cells": any(c["row_span"]>1 or c["col_span"]>1 for c in cells),
                         "cells": cells,
                         "grid_expanded": expanded_grid,
                         "html": html_str,
                         "markdown": md_str,
                         "crop_path": f"crops/{table_id}.png" if crop_ok else None,
                         "extractor": "pdfplumber:find_tables",
-                        "confidence": 0.88,
-                        "warnings": [],
+                        "confidence": 0.65 if warnings else 0.88,
+                        "warnings": warnings,
                     })
 
+    page_heights = {int(p["page"]):float(p.get("height") or 842) for p in profile.get("pages", [])}
     # Stitch cross-page continued tables conservatively (preserving original part IDs & per-row provenance)
     stitched_tables: list[dict[str, Any]] = []
     used_indices: set[int] = set()
@@ -548,7 +584,7 @@ def extract_tables_from_pdf(
                              and t_nxt["bbox"][1] <= 0.23 * page_heights.get(t_nxt["page"], 800))
             if same_cols and not conflicting_num and (t_nxt["is_continuation_part"] or (same_num and near_boundary)):
                 skip = _continuation_skip(parts[0], t_nxt)
-                if skip is None or (not same_num and not t_nxt.get("table_number")):
+                if skip is None or not same_num:
                     note = f'Check table header, number and units: {parts[0]["table_id"]} / {t_nxt["table_id"]}'
                     for item in (parts[0], t_nxt):
                         if note not in item["warnings"]:
@@ -615,7 +651,7 @@ def extract_equations_from_pdf(
     """Detect displayed equations, reconstruct baseline-shifted sub/superscripts, and preserve Greek symbols."""
     if profile.get("locked") or not profile.get("exists"):
         return [], {}
-    fitz = get_pymupdf()
+    fitz = get_pymupdf(profile)
     if fitz is None:
         return [], {}
 
@@ -850,7 +886,7 @@ def _run_local_ocr_on_image(png_path: Path, caps: dict[str, Any]) -> dict[str, A
                 proc = subprocess.run(
                     [tesseract_bin, str(ocr_input), "stdout", "--psm", "6"],
                     capture_output=True,
-                    text=True,
+                    text=True, encoding="utf-8", errors="replace",
                     timeout=45,
                 )
                 if proc.returncode == 0:
@@ -860,7 +896,7 @@ def _run_local_ocr_on_image(png_path: Path, caps: dict[str, Any]) -> dict[str, A
                             "engine": "tesseract_cli",
                             "status": "ok_needs_verification",
                             "text": txt,
-                            "confidence": 0.78,
+                            "confidence": 0.0,  # stdout contains no confidence estimate
                         }
             except Exception:
                 pass
@@ -907,7 +943,7 @@ def process_visual_and_ocr_regions(
     if profile.get("locked") or not profile.get("exists"):
         return [], []
 
-    fitz = get_pymupdf()
+    fitz = get_pymupdf(profile)
     doc = fitz.open(pdf_path) if fitz is not None else None
     if doc is not None and getattr(doc, "needs_pass", False):
         doc.authenticate("")
@@ -1055,53 +1091,6 @@ def process_visual_and_ocr_regions(
 
     if doc is not None:
         doc.close()
-    elif (caps or {}).get("python_modules", {}).get("pdfplumber"):
-        import pdfplumber  # type: ignore
 
-        with pdfplumber.open(str(pdf_path)) as pdf:
-            for pinfo in profile.get("pages", []):
-                p_idx = int(pinfo["pdf_page_index"])
-                p_num = int(pinfo["page"])
-                printed_label = pinfo.get("printed_page_label")
-                page = pdf.pages[p_idx]
-                found_tbls = page.find_tables() or []
-                for t_i, ft in enumerate(found_tbls, start=1):
-                    raw_rows = ft.extract() or []
-                    if len(raw_rows) < 2 or not raw_rows[0]:
-                        continue
-                    n_rows = len(raw_rows)
-                    n_cols = max(len(r) for r in raw_rows)
-                    tbox = [round(float(v), 2) for v in ft.bbox]
-                    cells = []
-                    for r_idx, row in enumerate(raw_rows):
-                        for c_idx in range(n_cols):
-                            val = normalize_pdf_text(str(row[c_idx] or "")).strip() if c_idx < len(row) and row[c_idx] is not None else ""
-                            cells.append({"row": r_idx, "col": c_idx, "row_span": 1, "col_span": 1, "bbox": tbox, "text": val, "page": p_num})
-                    html_str, md_str, expanded_grid = _render_table_html_and_markdown(cells, n_rows, n_cols)
-                    table_id = f"{doc_prefix}_p{p_num}_table_{t_i:02d}"
-                    crop_ok = _render_crop_png(None, pdf_path, p_num, tbox, crops_dir / f"{table_id}.png", dpi=250, caps=caps)
-                    table_bboxes_by_page.setdefault(p_num, []).append(tbox)
-                    tables.append({
-                        "doc_id": profile["doc_id"],
-                        "table_id": table_id,
-                        "table_number": None,
-                        "caption": None,
-                        "is_continuation_part": False,
-                        "page": p_num,
-                        "pdf_page_index": p_idx,
-                        "printed_page_label": printed_label,
-                        "bbox": tbox,
-                        "n_rows": n_rows,
-                        "n_cols": n_cols,
-                        "has_merged_cells": False,
-                        "cells": cells,
-                        "grid_expanded": expanded_grid,
-                        "html": html_str,
-                        "markdown": md_str,
-                        "crop_path": f"crops/{table_id}.png" if crop_ok else None,
-                        "extractor": "pdfplumber:find_tables",
-                        "confidence": 0.88,
-                        "warnings": [],
-                    })
-
+    # Table extraction runs once, before layout and OCR.
     return ocr_records, uncertainties

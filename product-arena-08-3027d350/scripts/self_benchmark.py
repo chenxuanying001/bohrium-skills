@@ -189,6 +189,9 @@ def run_synthetic_smoke_and_ablation() -> dict:
 
 
 if __name__ == "__main__":
+    # Structured CLI output must remain readable on redirected legacy consoles.
+    if getattr(sys.stdout, "reconfigure", None) and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     out = run_synthetic_smoke_and_ablation()
     print(json.dumps(out, ensure_ascii=False, indent=2))
     raise SystemExit(0 if out.get("status") in ("passed", "skipped_synthetic_generation") else 1)

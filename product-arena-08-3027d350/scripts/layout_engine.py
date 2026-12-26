@@ -25,6 +25,7 @@ from preflight import (
     count_garbled_chars,
     extract_standalone_page_label,
     get_pymupdf,
+    probe_environment,
     normalize_pdf_text,
     normalize_running_band,
 )
@@ -62,11 +63,12 @@ def _sanitize_garbled_text(text: str) -> str:
 def _extract_page_lines_pymupdf(
     page: Any,
     table_bboxes: list[list[float]],
-) -> tuple[list[dict[str, Any]], list[tuple[float, float, float]]]:
-    """Extract positioned lines and horizontal separator (left, right, y) coordinates using PyMuPDF."""
+    rule_boxes=None,
+) -> tuple[list[dict[str, Any]], list[float]]:
+    """Extract positioned text lines and horizontal separator y-positions using PyMuPDF."""
     raw = page.get_text("dict")
     lines_out: list[dict[str, Any]] = []
-    h_rules_y: list[tuple[float, float, float]] = []
+    h_rules_y: list[float] = []
 
     try:
         for d in page.get_drawings():
@@ -75,10 +77,13 @@ def _extract_page_lines_pymupdf(
                 w = float(r.x1 - r.x0)
                 h = float(r.y1 - r.y0)
                 if h <= 3.0 and 40.0 <= w <= 0.65 * float(page.rect.width):
-                    h_rules_y.append((round(r.x0, 1), round(r.x1, 1), round(r.y0, 1)))
+                    h_rules_y.append(float(r.y0))
+                    if rule_boxes is not None:
+                        rule_boxes.append((float(r.x0),float(r.y0),float(r.x1)))
     except Exception:
         pass
 
+    printed=set()
     for blk in raw.get("blocks", []):
         if blk.get("type") != 0:
             continue
@@ -90,6 +95,10 @@ def _extract_page_lines_pymupdf(
             if not ltext_raw.strip():
                 continue
             lbbox = [round(float(v), 2) for v in line.get("bbox", [0, 0, 0, 0])]
+            line_key=(tuple(lbbox),ltext_raw)
+            if line_key in printed:
+                continue
+            printed.add(line_key)
             # Skip lines inside already-detected structured table regions (kept via table extractor)
             cx = 0.5 * (lbbox[0] + lbbox[2])
             cy = 0.5 * (lbbox[1] + lbbox[3])
@@ -122,115 +131,154 @@ def _extract_page_lines_pymupdf(
 
     # Merge same-baseline split fragments (e.g., formula sub/superscripts or right-aligned eq numbers on same line)
     lines_out.sort(key=lambda item: (round(item["bbox"][1] / 4.0), item["bbox"][0]))
-    return lines_out, sorted(set(h_rules_y))
+    return lines_out, sorted(set(round(y, 1) for y in h_rules_y))
 
 
-def _extract_page_lines_fallback(
-    pdf_path: Path,
-    page_idx: int,
-    page_w: float,
-    page_h: float,
-    caps: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """Fallback positioned line extractor via pdfplumber, poppler pdftohtml -xml, or pypdf."""
-    if caps.get("python_modules", {}).get("pdfplumber"):
-        import pdfplumber  # type: ignore
+def _excluded(bbox, regions):
+    """Exclude a positioned token only when its centre is in a managed region."""
+    x0,y0,x1,y1=bbox
+    return any(a <= (x0+x1)/2 <= c and b <= (y0+y1)/2 <= d for a,b,c,d in regions)
 
-        with pdfplumber.open(str(pdf_path)) as pdf:
-            page = pdf.pages[page_idx]
-            words = page.extract_words(extra_attrs=["size", "fontname"]) or []
-            # Sort by vertical row then X, and break line fragments whenever horizontal gap > 14 pt
-            # so dual-column words at the same Y are NEVER fused across the central gutter!
-            row_buckets: list[list[dict[str, Any]]] = []
-            for w in sorted(words, key=lambda x: (round(float(x["top"]) / 3.5), float(x["x0"]))):
-                if not row_buckets or abs(float(w["top"]) - float(row_buckets[-1][0]["top"])) > 4.5:
-                    row_buckets.append([w])
-                else:
-                    row_buckets[-1].append(w)
 
-            grouped: list[list[dict[str, Any]]] = []
-            for row in row_buckets:
-                row.sort(key=lambda x: float(x["x0"]))
-                cur_seg = [row[0]]
-                for w in row[1:]:
-                    if float(w["x0"]) - float(cur_seg[-1]["x1"]) > 13.5:
-                        grouped.append(cur_seg)
-                        cur_seg = [w]
-                    else:
-                        cur_seg.append(w)
-                grouped.append(cur_seg)
+def _token_text(items):
+    out=""
+    prev=None
+    for word in items:
+        value=normalize_pdf_text(word["text"]).strip()
+        if not value:
+            continue
+        if prev is not None:
+            gap=word["x0"]-prev["x1"]
+            threshold=min(prev["size"],word["size"])*.13
+            if gap>threshold and not re.match(r"^[，。、！？：；）】]",value):
+                out+=" "
+        out+=value
+        prev=word
+    return out
 
-            lines = []
-            for grp in grouped:
-                x0 = min(float(x["x0"]) for x in grp)
-                y0 = min(float(x["top"]) for x in grp)
-                x1 = max(float(x["x1"]) for x in grp)
-                y1 = max(float(x["bottom"]) for x in grp)
-                sz = float(grp[0].get("size", 10.0))
-                fn = str(grp[0].get("fontname", ""))
-                txt = normalize_pdf_text(" ".join(str(x["text"]) for x in grp))
-                lines.append({
-                    "bbox": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
-                    "text": txt,
-                    "font_size": round(sz, 2),
-                    "is_bold": "bold" in fn.lower(),
-                    "spans": [],
-                    "has_geometry": True,
-                })
-            return lines
 
-    pdftohtml = caps.get("cli_tools", {}).get("pdftohtml")
-    if pdftohtml:
-        proc = subprocess.run(
-            [pdftohtml, "-xml", "-i", "-stdout", "-f", str(page_idx + 1), "-l", str(page_idx + 1), str(pdf_path)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if proc.returncode == 0 and proc.stdout:
-            root = ET.fromstring(proc.stdout)
-            page_elem = root.find(".//page")
-            xml_w = float(page_elem.attrib.get("width", str(page_w))) if page_elem is not None else page_w
-            xml_h = float(page_elem.attrib.get("height", str(page_h))) if page_elem is not None else page_h
-            sx = page_w / max(1.0, xml_w)
-            sy = page_h / max(1.0, xml_h)
-            lines = []
-            for elem in root.findall(".//text"):
-                txt = normalize_pdf_text("".join(elem.itertext())).strip()
-                if not txt:
-                    continue
-                top = float(elem.attrib.get("top", "0")) * sy
-                left = float(elem.attrib.get("left", "0")) * sx
-                w = float(elem.attrib.get("width", "100")) * sx
-                h = float(elem.attrib.get("height", "12")) * sy
-                lines.append({
-                    "bbox": [round(left, 2), round(top, 2), round(left + w, 2), round(top + h, 2)],
-                    "text": txt,
-                    "font_size": round(h * 0.8, 2),
-                    "is_bold": elem.find("b") is not None,
-                    "spans": [],
-                    "has_geometry": True,
-                })
-            return lines
+def _positioned_words(words, regions):
+    # Words in a row may have different ascenders. Separate wide gaps before
+    # reconstructing prose, so a table token cannot hide an adjacent body line.
+    rows=[]
+    for token in sorted(words,key=lambda w:(w["top"],w["x0"])):
+        if _excluded((token["x0"],token["top"],token["x1"],token["bottom"]),regions):
+            continue
+        if not rows or abs(rows[-1][0]["top"]-token["top"])>min(4.5,.45*max(rows[-1][0]["size"],token["size"])):
+            rows.append([])
+        rows[-1].append(token)
+    result=[]
+    for row in rows:
+        parts=[]
+        for w in sorted(row,key=lambda x:x["x0"]):
+            gap=min(13.5,max(7.5,.95*w["size"]))
+            if not parts or w["x0"]-parts[-1][-1]["x1"]>gap:
+                parts.append([])
+            parts[-1].append(w)
+        for group in parts:
+            text=_token_text(group)
+            if not text:
+                continue
+            box=[min(w["x0"] for w in group),min(w["top"] for w in group),
+                 max(w["x1"] for w in group),max(w["bottom"] for w in group)]
+            result.append(dict(text=text,bbox=[round(x,2) for x in box],font_size=round(
+                statistics.median(w["size"] for w in group),2),is_bold=any(
+                re.search("bold|hebo|black",w.get("fontname",""),re.I) for w in group),
+                spans=[],has_geometry=True))
+    return result
 
-    if caps.get("python_modules", {}).get("pypdf"):
-        from pypdf import PdfReader  # type: ignore
 
-        reader = PdfReader(str(pdf_path))
-        raw_txt = normalize_pdf_text(reader.pages[page_idx].extract_text() or "")
-        lines = []
-        for i, ln in enumerate(raw_txt.splitlines()):
-            if ln.strip():
-                lines.append({
-                    "bbox": [0.0, 0.0, round(page_w, 2), round(page_h, 2)],
-                    "text": ln.strip(),
-                    "font_size": 10.0,
-                    "is_bold": False,
-                    "spans": [],
-                    "has_geometry": False,
-                })
-        return lines
+def _plain_lines(raw):
+    # A zero box with an explicit geometry flag is a sentinel, not a rendered location.
+    return [dict(text=s.strip(),bbox=[0.0]*4,has_geometry=False,font_size=10.,is_bold=False,spans=[])
+            for s in normalize_pdf_text(raw).splitlines() if s.strip()]
 
+
+def _plumber_lines(page,regions,rules):
+    for edge in page.edges:
+        x0,x1=float(edge["x0"]),float(edge["x1"])
+        y0,y1=float(edge["top"]),float(edge["bottom"])
+        if y1-y0<=3.0 and 40<=x1-x0<=.65*float(page.width):
+            rules.append((x0,y0,x1))
+    # Overprinted glyphs are common in PDFs emulating bold text. Deduplicate
+    # only a repeated glyph in the same font at the same position.
+    if hasattr(page,"dedupe_chars"):
+        page=page.dedupe_chars(tolerance=.15)
+    words=page.extract_words(extra_attrs=["size","fontname"],x_tolerance=2) or []
+    return _positioned_words(words,regions)
+
+
+def _poppler_lines(tool,exe,path,idx,width,height,regions):
+    args=["-f",str(idx+1),"-l",str(idx+1)]
+    flags=["-xml","-zoom","1.0","-i","-stdout"] if tool=="pdftohtml" else ["-bbox-layout","-enc","UTF-8"]
+    command=[exe,*args,*flags,str(path)]+([] if tool=="pdftohtml" else ["-"])
+    buf=subprocess.run(command,capture_output=True,timeout=45,check=True).stdout
+    tree=ET.fromstring(buf)
+    page=tree.find(".//{*}page")
+    if page is None:
+        raise ValueError("No page coordinates")
+    w,h=float(page.get("width")),float(page.get("height"))
+    sx,sy=(width or w)/max(1.,w),(height or h)/max(1.,h)
+    words=[]
+    for node in page.iter():
+        tag=node.tag.split("}")[-1]
+        if tag not in ("word","text"):
+            continue
+        if tag=="word":
+            a,b,c,d=(float(node.get(k)) for k in ("xMin","yMin","xMax","yMax"))
+        else:
+            a,b,c,d=(float(node.get(k)) for k in ("left","top","width","height"))
+            c+=a
+            d+=b
+        words.append(dict(x0=sx*a,top=sy*b,x1=sx*c,bottom=sy*d,size=max(1.,.86*sy*(d-b)),
+                          text="".join(node.itertext()),fontname="bold" if node.find("b") is not None else ""))
+    return _positioned_words(words,regions)
+
+
+def _extract_page_lines_fallback(pdf_path,page_idx,page_w,page_h,caps,
+                                 regions=(),rules=None,meta=None,resources=None):
+    """Read only preflight-approved backends. Share open input handles for this document."""
+    if rules is None:
+        rules=[]
+    if meta is None:
+        meta={}
+    tools=caps.get("cli_tools",{})
+    modules=caps.get("python_modules",{})
+    backend=meta.get("backend")
+    tool=meta.get("poppler_tool")
+    available={"pdfplumber":modules.get("pdfplumber"),"pdftohtml":tools.get("pdftohtml"),
+               "pdftotext":tools.get("pdftotext"),"pypdf":modules.get("pypdf")}
+    choices=[k for k in dict.fromkeys([backend,tool,*available]) if available.get(k)]
+    for name in choices:
+        try:
+            meta["backend"]=name
+            if name=="pdfplumber":
+                import pdfplumber
+                if resources is None:
+                    with pdfplumber.open(str(pdf_path)) as doc:
+                        return _plumber_lines(doc.pages[page_idx],regions,rules)
+                if name not in resources:
+                    resources[name]=pdfplumber.open(str(pdf_path))
+                return _plumber_lines(resources[name].pages[page_idx],regions,rules)
+            if name=="pypdf":
+                from pypdf import PdfReader
+                if resources is None:
+                    resources={}
+                if name not in resources:
+                    resources[name]=PdfReader(str(pdf_path))
+                return _plain_lines(resources[name].pages[page_idx].extract_text() or "")
+            try:
+                return _poppler_lines(name,tools[name],pdf_path,page_idx,page_w,page_h,regions)
+            except (ET.ParseError,OSError,ValueError,TypeError,subprocess.SubprocessError):
+                if name!="pdftotext":
+                    raise
+                raw=subprocess.run([tools[name],"-f",str(page_idx+1),"-l",str(page_idx+1),"-layout",
+                        "-enc","UTF-8",str(pdf_path),"-"],capture_output=True,check=True,timeout=45)
+                return _plain_lines(raw.stdout.decode("utf8","replace"))
+        except Exception as exc:
+            rules.clear()
+            meta.setdefault("warnings",[]).append(name+"_failed:"+type(exc).__name__)
+    meta["backend"]="unavailable"
     return []
 
 
@@ -247,10 +295,15 @@ def detect_column_gutters(lines: list[dict[str, Any]], page_width: float) -> lis
 
     narrow_lines = [
         ln for ln in lines
-        if (ln["bbox"][2] - ln["bbox"][0]) <= 0.56 * content_w and len(ln["text"]) >= 8
+        if (ln["bbox"][2] - ln["bbox"][0]) <= 0.56 * content_w and (len(ln["text"]) >= 8 or len(re.findall(r"[\u3400-\u9fff]",ln["text"]))>=4)
     ]
-    if len(narrow_lines) < 4:
-        return []
+    if len(narrow_lines)<4:
+        # Short labels alone only count with repeated aligned rows on each side.
+        short=[l for l in lines if len(l["text"])>=3 and l.get("has_geometry",True)
+               and l["bbox"][2]-l["bbox"][0] <= content_w*.50]
+        if len(short)<6 or len({round(l["bbox"][1]/4) for l in short})<3:
+            return []
+        narrow_lines=short
 
     w_int = max(4, int(max(page_width, x_max)) + 3)
     occ = [0] * w_int
@@ -313,39 +366,61 @@ def _assign_column(bbox: list[float], gutters: list[tuple[float, float]]) -> int
     return col
 
 
-def _segment_columns(lines: list[dict[str, Any]], width: float, body: float) -> int:
-    """Re-estimate gutters on each side of a visually independent section heading."""
-    lines.sort(key=lambda ln: (ln["bbox"][1], ln["bbox"][0]))
-    if not lines:
-        return 1
-    breaks = []
-    # A central third column may also be centered. Require heading typography
-    # AND vertical isolation from all neighboring columns at the heading.
-    for idx, ln in enumerate(lines):
-        x0, y0, x1, y1 = ln["bbox"]
-        title = ln["text"].strip()
-        heading = (ln["is_bold"] or ln["font_size"] >= body * 1.12 or
-                   bool(_CANONICAL_HEADING_RE.match(title)))
-        if not (heading and ln.get("has_geometry", True) and 1 <= len(title) <= 110):
+def _local_bands(lines,width,body):
+    """Infer columns in independent bands. Local headings stay in their own column."""
+    lines.sort(key=lambda l:(l["bbox"][1],l["bbox"][0]))
+    cuts=[]
+    for i,line in enumerate(lines):
+        if not line.get("has_geometry",True):
             continue
-        if not (x0 < width / 2 < x1 and (abs(x0+x1-width) < width * .14 or x1-x0 >= width*.62)):
+        x,y,right,bottom=line["bbox"]
+        if not x<width/2<right:
             continue
-        if any(min(y1, b["bbox"][3]) - max(y0, b["bbox"][1]) > .24 * body
-               for b in lines if b is not ln):
+        title=line["text"]
+        centered=abs(x+right-width)<.13*width
+        prominent=line["is_bold"] or line["font_size"]>=1.12*body or _CANONICAL_HEADING_RE.match(title)
+        if not ((centered and prominent and len(title)<115) or right-x>=.63*width):
             continue
-        breaks.append(idx)
-    # A page consisting of ordinary centered single-column headers stays intact.
-    cuts = [-1, *breaks, len(lines)]
-    bands = [lines[a+1:b] for a,b in zip(cuts, cuts[1:])]
-    inferred = [detect_column_gutters(group, width) for group in bands]
-    if not any(inferred):
-        bands, inferred, breaks = [lines], [detect_column_gutters(lines,width)], []
-    for idx in breaks:
-        lines[idx]["_col"] = 0
-    for group, gutters in zip(bands, inferred):
-        for ln in group:
-            ln["_col"] = _assign_column(ln["bbox"], gutters)
-    return 1 + max(map(len, inferred))
+        # A middle column sharing the same row is not a page-wide separator.
+        if any(min(bottom,z["bbox"][3])-max(y,z["bbox"][1])>.23*body for z in lines if z is not line):
+            continue
+        cuts.append(i)
+    bounds=[-1,*cuts,len(lines)]
+    parts=[lines[start+1:end] for start,end in zip(bounds,bounds[1:])]
+    gutters=[detect_column_gutters(p,width) for p in parts]
+    if not any(gutters):
+        parts=[lines]
+        gutters=[detect_column_gutters(lines,width)]
+        cuts=[]
+    for i in cuts:
+        lines[i]["_col"]=0
+    for rows,dividers in zip(parts,gutters):
+        for row in rows:
+            row["_col"]=_assign_column(row["bbox"],dividers)
+    return 1+max(map(len,gutters))
+
+
+def _separate_notes(lines,rules,page_h,body):
+    """Tie footnote starts to the rule above the same column, never the opposite column."""
+    main,notes=[],[]
+    if page_h<=0:
+        return lines,[]
+    prev=[]
+    for ln in sorted(lines,key=lambda l:(l["bbox"][1],l["bbox"][0])):
+        left,y,right,bottom=ln["bbox"]
+        small=ln["font_size"]<=.93*body
+        marked=bool(_FOOTNOTE_MARKER_RE.match(ln["text"]))
+        ruled=any(a-12<=left<=b and .76*page_h<=ry<=y+1 and y-ry<=body*4
+                  for a,ry,b in rules)
+        marker=marked and y>=.84*page_h and small
+        continued=small and any(abs(left-x)<body*2.8 and -2<=y-last_y<=body
+                                for x,last_y in prev)
+        if (ruled and (small or marked)) or marker or continued:
+            notes.append(ln)
+            prev.append((left,bottom))
+        else:
+            main.append(ln)
+    return main,notes
 
 
 def _join_lines_dehyphenate(lines: list[dict[str, Any]]) -> tuple[str, list[str]]:
@@ -365,7 +440,9 @@ def _join_lines_dehyphenate(lines: list[dict[str, Any]]) -> tuple[str, list[str]
             else:
                 acc += nxt
             continue
-        acc = acc + " " + nxt
+        compact=(re.search(r"[\u3400-\u9fff\u3040-\u30ff，。、：；]$",acc) and
+                 re.match(r"^[\u3400-\u9fff\u3040-\u30ff，。、：；]",nxt))
+        acc += ("" if compact else " ")+nxt
     return acc, raw_texts
 
 
@@ -556,9 +633,12 @@ def extract_document_layout(
             "section_tree": [],
             "continuations": [],
             "reading_order_markdown": "",
+            "page_status": [],
         }
 
-    fitz = get_pymupdf()
+    resources={}
+    page_status=[]
+    fitz = get_pymupdf(profile)
     doc = fitz.open(path) if fitz is not None else None
     if doc is not None and getattr(doc, "needs_pass", False):
         doc.authenticate("")
@@ -584,15 +664,42 @@ def extract_document_layout(
         eq_boxes = (equation_bboxes_by_page or {}).get(p_num, [])
         skip_boxes = list(t_boxes) + list(eq_boxes)
 
+        rules=[]
+        meta={"page":p_num,"backend":profile.get("backend"),"warnings":[]}
         if doc is not None:
-            raw_lines, h_rules_y = _extract_page_lines_pymupdf(doc[p_idx], skip_boxes)
+            raw_lines,_=_extract_page_lines_pymupdf(doc[p_idx],skip_boxes,rules)
+            meta["backend"]="pymupdf"
         else:
-            raw_lines = _extract_page_lines_fallback(path, p_idx, page_w, page_h, caps or {})
-            h_rules_y = []
-
-        # Determine median body font size
-        all_sizes = [ln["font_size"] for ln in raw_lines if len(ln["text"]) >= 15]
-        body_median = statistics.median(all_sizes) if all_sizes else 9.5
+            if caps is None:
+                caps=probe_environment()
+            meta["poppler_tool"]=profile.get("poppler_tool")
+            raw_lines=_extract_page_lines_fallback(path,p_idx,page_w,page_h,caps,skip_boxes,rules,meta,resources)
+        positioned=bool(raw_lines) and all(ln.get("has_geometry",True) for ln in raw_lines)
+        backend_name=meta["backend"]+(":xy_cut" if positioned else ":stream")
+        if positioned:
+            state="positioned"
+        elif raw_lines:
+            state="text_only"
+            meta["warnings"].append("unverified_order_and_geometry")
+            if skip_boxes:
+                meta["warnings"].append("cannot_exclude_structured_regions_without_geometry")
+        elif meta["backend"]=="unavailable":
+            state="unavailable"
+        elif skip_boxes:
+            state="structured_only"
+        elif pinfo.get("char_count",0)>0:
+            state="unavailable"
+            meta["warnings"].append("no_lines_despite_preflight_text")
+        else:
+            state="empty"
+            if pinfo.get("classification")=="scanned":
+                meta["warnings"].append("no_text_layer_check_ocr")
+        meta.update(status=state,geometry=positioned,line_count=len(raw_lines))
+        page_status.append(meta)
+        all_sizes=[ln["font_size"] for ln in raw_lines if len(ln["text"])>=15]
+        if len(all_sizes)<4:
+            all_sizes=[ln["font_size"] for ln in raw_lines]
+        body_median=statistics.median(all_sizes) if all_sizes else 9.5
 
         # 1. Separate running headers & footers
         body_candidates: list[dict[str, Any]] = []
@@ -601,7 +708,7 @@ def extract_document_layout(
             norm = normalize_running_band(ln["text"])
             is_top_header = y1 <= 0.095 * page_h and (norm in rep_headers or extract_standalone_page_label(ln["text"]) is not None)
             is_bot_footer = y0 >= 0.905 * page_h and (norm in rep_footers or extract_standalone_page_label(ln["text"]) is not None)
-            if is_top_header or is_bot_footer:
+            if positioned and (is_top_header or is_bot_footer):
                 hf_type = "header" if is_top_header else "footer"
                 headers_footers.append({
                     "doc_id": doc_id,
@@ -620,53 +727,65 @@ def extract_document_layout(
             else:
                 body_candidates.append(ln)
 
-        # Scope a short rule to the lines it actually heads. Keep each note in
-        # its original column and split vertically before joining text.
-        main_lines = []
-        groups = []
-        lanes = detect_column_gutters(body_candidates, page_w)
-        tails = {}
-        for ln in sorted(body_candidates, key=lambda x: (x["bbox"][1], x["bbox"][0])):
-            x0, y0, x1, y1 = ln["bbox"]
-            col = _assign_column(ln["bbox"], lanes)
-            small = ln["font_size"] <= body_median * .91
-            marker = bool(_FOOTNOTE_MARKER_RE.match(ln["text"]))
-            # A table border or a running divider is not enough to classify body text.
-            rule = any(0.76 * page_h <= ry and -1 <= y0 - ry <= 2.8 * body_median
-                       and min(x1, rx) - max(x0, lx) >= min(18, (x1 - x0) * .45)
-                       and lx - 16 <= x0 <= rx + 2
-                       for lx, rx, ry in h_rules_y)
-            last = tails.get(col)
-            if last and not marker and small:
-                prev = last[-1]
-                delta = y0 - prev["bbox"][3]
-                indent = x0 - last[0]["bbox"][0]
-                if (-.4 * body_median <= delta <= .85 * body_median
-                        and -18 <= indent <= 36 and abs(prev["font_size"] - ln["font_size"]) <= 1.6):
-                    last.append(ln)
-                    continue
-            if (rule and (small or marker)) or (y0 >= .84*page_h and small and marker):
-                group = [ln]
-                groups.append((col, group, rule, marker))
-                tails[col] = group
-            else:
-                tails.pop(col, None)
-                main_lines.append(ln)
-        for col, group, rule, marker in sorted(groups, key=lambda x:(x[0], x[1][0]["bbox"][1])):
-            txt, raw = _join_lines_dehyphenate(group)
-            footnotes_all.append({
-                "doc_id": doc_id, "block_id": f"{doc_prefix}_p{p_num}_fn_{len(footnotes_all) + 1:02d}",
-                "block_type":"footnote", "page":p_num, "pdf_page_index":p_idx,
-                "printed_page_label":printed_label, "column":col,
-                "bbox":[fn(line["bbox"][i] for line in group) for i,fn in enumerate((min,min,max,max))],
-                "text":txt, "raw_lines":raw, "extractor":backend_name,
-                "confidence":.96 if marker and rule else .8,
-                "footnote_signals":{"local_rule":rule,"leading_marker":marker,"lines":len(group)},
-                "warnings":[] if marker and rule else ["verify_footnote_boundary"]
-            })
+        # 2. Separate bottom footnotes (below footnote rule in bottom 22% OR small-font marker lines in bottom 16%)
+        main_lines,fn_lines=_separate_notes(body_candidates,rules,page_h,body_median)
+        if fn_lines:
+            divider=detect_column_gutters(main_lines,page_w)
+            for line in fn_lines:
+                line["_note_col"]=_assign_column(line["bbox"],divider)
+            fn_lines.sort(key=lambda l:(l["_note_col"],l["bbox"][1],l["bbox"][0]))
+            cur_fn: list[dict[str, Any]] = []
+            for fl in fn_lines:
+                if cur_fn and (fl["_note_col"]!=cur_fn[-1]["_note_col"] or _FOOTNOTE_MARKER_RE.match(fl["text"]) or fl["bbox"][1] - cur_fn[-1]["bbox"][3] > 6.0):
+                    txt_fn, raw_fn = _join_lines_dehyphenate(cur_fn)
+                    footnotes_all.append({
+                        "doc_id": doc_id,
+                        "block_id": f"{doc_prefix}_p{p_num}_fn_{len(footnotes_all) + 1:02d}",
+                        "block_type": "footnote",
+                        "page": p_num,
+                        "pdf_page_index": p_idx,
+                        "printed_page_label": printed_label,
+                        "column": 0,
+                        "bbox": [
+                            min(x["bbox"][0] for x in cur_fn),
+                            min(x["bbox"][1] for x in cur_fn),
+                            max(x["bbox"][2] for x in cur_fn),
+                            max(x["bbox"][3] for x in cur_fn),
+                        ],
+                        "text": txt_fn,
+                        "raw_lines": raw_fn,
+                        "extractor": backend_name,
+                        "confidence": 0.96,
+                        "warnings": [],
+                    })
+                    cur_fn = [fl]
+                else:
+                    cur_fn.append(fl)
+            if cur_fn:
+                txt_fn, raw_fn = _join_lines_dehyphenate(cur_fn)
+                footnotes_all.append({
+                    "doc_id": doc_id,
+                    "block_id": f"{doc_prefix}_p{p_num}_fn_{len(footnotes_all) + 1:02d}",
+                    "block_type": "footnote",
+                    "page": p_num,
+                    "pdf_page_index": p_idx,
+                    "printed_page_label": printed_label,
+                    "column": 0,
+                    "bbox": [
+                        min(x["bbox"][0] for x in cur_fn),
+                        min(x["bbox"][1] for x in cur_fn),
+                        max(x["bbox"][2] for x in cur_fn),
+                        max(x["bbox"][3] for x in cur_fn),
+                    ],
+                    "text": txt_fn,
+                    "raw_lines": raw_fn,
+                    "extractor": backend_name,
+                    "confidence": 0.96,
+                    "warnings": [],
+                })
 
         # 3. Gutter projection + horizontal band partitioning around spanning lines
-        num_cols = _segment_columns(main_lines, page_w, body_median)
+        num_cols=_local_bands(main_lines,page_w,body_median)
         bands: list[tuple[str, list[dict[str, Any]]]] = []
         for ln in main_lines:
             bkind = "span" if ln["_col"] == 0 else "cols"
@@ -692,6 +811,10 @@ def extract_document_layout(
             blk["pdf_page_index"] = p_idx
             blk["printed_page_label"] = printed_label
             blk["extractor"] = backend_name
+            if not positioned:
+                blk["has_geometry"]=False
+                blk["confidence"]=min(.55,blk["confidence"])
+                blk["warnings"].extend(meta["warnings"])
             all_blocks.append(blk)
 
         # Append page footnotes after page body blocks so nothing is omitted from evidence
@@ -700,6 +823,10 @@ def extract_document_layout(
 
     if doc is not None:
         doc.close()
+
+    for handle in resources.values():
+        if hasattr(handle,"close"):
+            handle.close()
 
     # 4. Link cross-column and cross-page paragraph continuations (skipping floating captions/footnotes)
     prose_indices = [
@@ -776,6 +903,7 @@ def extract_document_layout(
     return {
         "doc_id": doc_id,
         "blocks": all_blocks,
+        "page_status": page_status,
         "headers_footers": headers_footers,
         "footnotes": footnotes_all,
         "section_tree": section_tree,

@@ -18,21 +18,33 @@ from pathlib import Path
 from typing import Any
 
 
-def get_pymupdf() -> Any | None:
-    """Import PyMuPDF cleanly across v1.x (fitz) and v2.x (pymupdf), catching broken shared-lib imports."""
+def _usable(name: str, methods: tuple[str, ...], failures: dict[str, str]) -> Any | None:
+    # A package spec may survive a broken installation, especially a missing DLL.
+    if not _has_module(name):
+        return None
     try:
-        if importlib.util.find_spec("pymupdf") is not None:
-            import pymupdf  # type: ignore
-            return pymupdf
-    except Exception:
-        pass
-    try:
-        if importlib.util.find_spec("fitz") is not None:
-            import fitz  # type: ignore
-            return fitz
-    except Exception:
-        pass
+        mod = importlib.import_module(name)
+        if all(callable(getattr(mod, attr, None)) for attr in methods):
+            return mod
+        failures[name] = "Required API is unavailable."
+    except (Exception, SystemExit) as exc:
+        failures[name] = f"Cannot import module ({type(exc).__name__})."
     return None
+
+
+def _mupdf(failures: dict[str, str]) -> Any | None:
+    for name in ("pymupdf", "fitz"):
+        module = _usable(name, ("open", "Document", "Rect"), failures)
+        if module is not None:
+            return module
+    return None
+
+
+def get_pymupdf(profile: dict[str, Any] | None = None) -> Any | None:
+    """Keep extraction on the PDF reader that successfully inspected this document."""
+    if profile and (profile.get("locked") or profile.get("backend") not in (None, "pymupdf")):
+        return None
+    return _mupdf({})
 
 
 def _has_module(name: str) -> bool:
@@ -45,27 +57,32 @@ def _has_module(name: str) -> bool:
 def _parse_resources_yaml(yaml_path: Path) -> dict[str, Any]:
     if not yaml_path.is_file():
         return {"present": False, "path": str(yaml_path)}
-    raw = yaml_path.read_text(encoding="utf-8", errors="replace")
+    try:
+        raw = yaml_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return {"present": True, "path": str(yaml_path), "parse_error": type(exc).__name__}
     if _has_module("yaml"):
-        import yaml  # type: ignore
         try:
+            import yaml  # type: ignore
             parsed = yaml.safe_load(raw)
-            return {"present": True, "path": str(yaml_path), "data": parsed}
-        except Exception as exc:
-            return {"present": True, "path": str(yaml_path), "parse_error": str(exc)}
+            return {"present": True, "path": str(yaml_path), "data": json.loads(json.dumps(parsed, default=str, allow_nan=False))}
+        except (Exception, SystemExit) as exc:
+            return {"present": True, "path": str(yaml_path), "parse_error": type(exc).__name__}
     return {"present": True, "path": str(yaml_path), "line_count": len(raw.splitlines())}
 
 
 def probe_environment(resources_yaml_path: str | Path | None = None) -> dict[str, Any]:
     """Probe available Python libraries, CLI tools, and optional container resources.yaml."""
+    import_failures: dict[str, str] = {}
+    mupdf = _mupdf(import_failures)
     py_modules = {
-        "pymupdf": _has_module("pymupdf") or _has_module("fitz"),
-        "pdfplumber": _has_module("pdfplumber"),
-        "pypdf": _has_module("pypdf"),
+        "pymupdf": mupdf is not None,
+        "pdfplumber": _usable("pdfplumber", ("open",), import_failures) is not None,
+        "pypdf": _usable("pypdf", ("PdfReader",), import_failures) is not None,
         "pypdfium2": _has_module("pypdfium2"),
         "pillow": _has_module("PIL"),
         "numpy": _has_module("numpy"),
-        "pyyaml": _has_module("yaml"),
+        "pyyaml": _usable("yaml", ("safe_load",), import_failures) is not None,
         "rapidocr": _has_module("rapidocr_onnxruntime"),
         "paddleocr": _has_module("paddleocr"),
         "pytesseract": _has_module("pytesseract"),
@@ -79,7 +96,12 @@ def probe_environment(resources_yaml_path: str | Path | None = None) -> dict[str
         "soffice",
         "pdflatex",
     ]
-    cli_tools = {name: shutil.which(name) for name in cli_names}
+    cli_tools = {}
+    for name in cli_names:
+        try:
+            cli_tools[name] = shutil.which(name)
+        except OSError:
+            cli_tools[name] = None
 
     res_candidates = []
     if resources_yaml_path:
@@ -110,13 +132,15 @@ def probe_environment(resources_yaml_path: str | Path | None = None) -> dict[str
         text_backends.append("pymupdf")
     if py_modules["pdfplumber"]:
         text_backends.append("pdfplumber")
-    if cli_tools.get("pdftohtml") or cli_tools.get("pdftotext"):
-        text_backends.append("poppler_cli")
     if py_modules["pypdf"]:
         text_backends.append("pypdf")
+    if cli_tools.get("pdftohtml") or cli_tools.get("pdftotext"):
+        text_backends.append("poppler_cli")
 
     return {
         "python_modules": py_modules,
+        "import_failures": import_failures,
+        "pymupdf_module": getattr(mupdf, "__name__", None),
         "cli_tools": cli_tools,
         "preferred_text_backend": text_backends[0] if text_backends else "none",
         "available_text_backends": text_backends,
@@ -239,35 +263,92 @@ def _rect_intersection_area(a: list[float], b: list[float]) -> float:
     return (x1 - x0) * (y1 - y0)
 
 
+def _locked_error(exc: BaseException) -> bool:
+    """pdfplumber can wrap a PDFPasswordIncorrect exception with an empty message."""
+    for _ in range(6):
+        desc = type(exc).__name__ + " " + str(exc)
+        if re.search(r"password|notdecrypted|not been decrypted|file has not been decrypted", desc, re.I):
+            return True
+        cause = exc.__cause__ or exc.__context__
+        if not cause:
+            break
+        exc = cause
+    return False
+
+
 def inspect_pdf(pdf_path: str | Path, caps: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Run deterministic preflight diagnostics on a PDF file without modifying it."""
+    """Try available readers per document. A confirmed password requirement is terminal."""
     path = Path(pdf_path)
     if caps is None:
         caps = probe_environment()
-
-    if not path.is_file():
-        return {
-            "exists": False,
-            "path": str(path),
-            "status": "missing_file",
-            "locked": False,
-            "page_count": 0,
-            "pages": [],
-            "errors": [f"PDF file does not exist: {path}"],
-        }
-
-    sha256_hex = _sha256_file(path)
-    doc_id = _make_doc_id(path, sha256_hex)
-    file_bytes = path.stat().st_size
-
-    fitz = get_pymupdf()
-    if fitz is not None:
-        return _inspect_with_pymupdf(path, doc_id, sha256_hex, file_bytes, fitz, caps)
-    if caps.get("python_modules", {}).get("pdfplumber"):
-        return _inspect_with_pdfplumber(path, doc_id, sha256_hex, file_bytes, caps)
-    if caps.get("python_modules", {}).get("pypdf"):
-        return _inspect_with_pypdf(path, doc_id, sha256_hex, file_bytes, caps)
-    return _inspect_with_poppler(path, doc_id, sha256_hex, file_bytes, caps)
+    attempts: list[dict[str, Any]] = []
+    base = {"path": str(path), "exists": path.is_file(), "backend_attempts": attempts,
+            "locked": False, "page_count": 0, "pages": [], "classification_counts": {}}
+    if not base["exists"]:
+        return {**base, "status": "missing_file", "errors": ["PDF file does not exist."]}
+    try:
+        digest = _sha256_file(path)
+        size = path.stat().st_size
+    except OSError as exc:
+        return {**base, "status": "corrupt_or_unreadable_pdf",
+                "errors": [f"Cannot read PDF ({type(exc).__name__})."]}
+    doc_id = _make_doc_id(path, digest)
+    base.update(doc_id=doc_id, sha256=digest, file_bytes=size)
+    if size == 0:
+        return {**base, "status": "corrupt_or_unreadable_pdf", "errors": ["Empty input file."]}
+    modules = caps.get("python_modules", {})
+    readers = []
+    if modules.get("pymupdf", "python_modules" not in caps):
+        readers.append(("pymupdf", _inspect_with_pymupdf))
+    if modules.get("pdfplumber"):
+        readers.append(("pdfplumber", _inspect_with_pdfplumber))
+    if modules.get("pypdf"):
+        readers.append(("pypdf", _inspect_with_pypdf))
+    if any(caps.get("cli_tools", {}).get(tool) for tool in ("pdftohtml", "pdftotext", "pdfinfo")):
+        readers.append(("poppler_cli", _inspect_with_poppler))
+    for name, reader in readers:
+        reason = ""
+        try:
+            if name == "pymupdf":
+                fitz = get_pymupdf()
+                if fitz is None:
+                    raise ImportError("PyMuPDF unavailable")
+                report = reader(path, doc_id, digest, size, fitz, caps)
+            else:
+                report = reader(path, doc_id, digest, size, caps)
+            status = report.get("status")
+            if status == "ok":
+                # NaN/Infinity in a malformed page box must not break the caller's JSON output.
+                json.dumps(report, allow_nan=False)
+            if status == "ok" and not report.get("pages"):
+                status = "corrupt_or_unreadable_pdf"
+                reason = "No readable PDF pages."
+            if status == "rejected_encrypted" or report.get("locked"):
+                status = "rejected_encrypted"
+            if not reason:
+                reason = "; ".join(report.get("errors", []))
+        except (Exception, SystemExit) as exc:
+            if _locked_error(exc):
+                status = "rejected_encrypted"
+            elif isinstance(exc, (ImportError, OSError, subprocess.TimeoutExpired, SystemExit)):
+                status = "no_pdf_backend"
+            else:
+                status = "corrupt_or_unreadable_pdf"
+            reason = f"Reader failed ({type(exc).__name__})."
+        if status == "rejected_encrypted":
+            reason = "A password is required to read this PDF."
+        attempts.append({"backend": name, "status": status, "reason": reason})
+        if status == "ok":
+            return {**base, **report}
+        if status == "rejected_encrypted":
+            return {**base, "status": status, "backend": name, "locked": True,
+                    "was_encrypted": True, "errors": [reason]}
+    unavailable = all(t["status"] == "no_pdf_backend" for t in attempts)
+    errors = [t["backend"] + ": " + t["reason"] for t in attempts]
+    if unavailable:
+        errors.append("No working PDF reader. Check PyMuPDF, pdfplumber, pypdf or Poppler.")
+    return {**base, "status": "no_pdf_backend" if unavailable else "corrupt_or_unreadable_pdf",
+            "errors": errors}
 
 
 def _inspect_with_pdfplumber(
@@ -279,24 +360,7 @@ def _inspect_with_pdfplumber(
 ) -> dict[str, Any]:
     import pdfplumber  # type: ignore
 
-    try:
-        pdf = pdfplumber.open(str(path))
-    except Exception as exc:
-        msg = str(exc)
-        locked = "password" in msg.lower() or "encrypt" in msg.lower()
-        return {
-            "exists": True,
-            "doc_id": doc_id,
-            "path": str(path),
-            "sha256": sha256_hex,
-            "file_bytes": file_bytes,
-            "status": "rejected_encrypted" if locked else "corrupt_or_unreadable_pdf",
-            "locked": locked,
-            "page_count": 0,
-            "pages": [],
-            "errors": [f"pdfplumber failed to open PDF: {exc}"],
-        }
-
+    pdf = pdfplumber.open(str(path))
     pages_info: list[dict[str, Any]] = []
     with pdf:
         for idx, page in enumerate(pdf.pages):
@@ -310,7 +374,7 @@ def _inspect_with_pdfplumber(
             cov = round(min(1.0, img_area / max(1.0, w * h)), 4)
             if non_ws < 20 and (cov >= 0.25 or len(imgs) >= 1):
                 cls = "scanned"
-            elif non_ws < 20:
+            elif not non_ws:
                 cls = "empty"
             elif g_cnt / max(1, non_ws) >= 0.08:
                 cls = "garbled"
@@ -325,7 +389,7 @@ def _inspect_with_pdfplumber(
                 "printed_page_label": None,
                 "width": round(w, 2),
                 "height": round(h, 2),
-                "rotation": 0,
+                "rotation": int(getattr(page, "rotation", 0) or 0),
                 "char_count": non_ws,
                 "line_count": len(txt.splitlines()),
                 "garble_count": g_cnt,
@@ -359,7 +423,7 @@ def _inspect_with_pdfplumber(
         "classification_counts": dict(Counter(p["classification"] for p in pages_info)),
         "repeating_header_patterns": [],
         "repeating_footer_patterns": [],
-        "has_scanned_or_hybrid": any(p["classification"] != "digital" for p in pages_info),
+        "has_scanned_or_hybrid": any(p["classification"] in ("scanned", "hybrid", "garbled") for p in pages_info),
         "pages": pages_info,
         "errors": [],
     }
@@ -373,45 +437,19 @@ def _inspect_with_pymupdf(
     fitz: Any,
     caps: dict[str, Any],
 ) -> dict[str, Any]:
+    doc = fitz.open(str(path))
     try:
-        doc = fitz.open(path)
-    except Exception as exc:
-        return {
-            "exists": True,
-            "doc_id": doc_id,
-            "path": str(path),
-            "sha256": sha256_hex,
-            "file_bytes": file_bytes,
-            "status": "corrupt_or_unreadable_pdf",
-            "locked": False,
-            "page_count": 0,
-            "pages": [],
-            "errors": [f"Failed to open PDF: {exc}"],
-        }
+        if not getattr(doc, "is_pdf", True):
+            raise ValueError("Not a PDF")
+        if getattr(doc, "needs_pass", False):
+            raise ValueError("password required")
+        return _read_open_document(doc, path, doc_id, sha256_hex, file_bytes)
+    finally:
+        doc.close()
 
+
+def _read_open_document(doc, path, doc_id, sha256_hex, file_bytes):
     was_encrypted = bool(getattr(doc, "is_encrypted", False))
-    if getattr(doc, "needs_pass", False):
-        unlocked = False
-        try:
-            unlocked = bool(doc.authenticate(""))
-        except Exception:
-            unlocked = False
-        if not unlocked:
-            doc.close()
-            return {
-                "exists": True,
-                "doc_id": doc_id,
-                "path": str(path),
-                "sha256": sha256_hex,
-                "file_bytes": file_bytes,
-                "status": "rejected_encrypted",
-                "locked": True,
-                "was_encrypted": True,
-                "page_count": 0,
-                "pages": [],
-                "errors": ["PDF is password-protected and cannot be decrypted with an empty user password."],
-            }
-
     page_count = len(doc)
     top_band_candidates: dict[int, list[dict[str, Any]]] = {}
     bottom_band_candidates: dict[int, list[dict[str, Any]]] = {}
@@ -497,7 +535,7 @@ def _inspect_with_pymupdf(
 
         if non_ws_chars < 20 and (image_coverage >= 0.25 or len(unbacked_rasters) >= 1):
             classification = "scanned"
-        elif non_ws_chars < 20 and image_coverage < 0.05:
+        elif not non_ws_chars and image_coverage < 0.05:
             classification = "empty"
         elif garble_ratio >= 0.08:
             classification = "garbled"
@@ -524,8 +562,6 @@ def _inspect_with_pymupdf(
             "unbacked_raster_count": len(unbacked_rasters),
             "classification": classification,
         })
-
-    doc.close()
 
     min_recurrence = 2 if page_count >= 2 else 999
     repeating_headers = sorted(k for k, cnt in top_norm_counter.items() if cnt >= min_recurrence)
@@ -573,51 +609,25 @@ def _inspect_with_pypdf(
 ) -> dict[str, Any]:
     from pypdf import PdfReader  # type: ignore
 
-    try:
-        reader = PdfReader(str(path))
-    except Exception as exc:
-        return {
-            "exists": True,
-            "doc_id": doc_id,
-            "path": str(path),
-            "sha256": sha256_hex,
-            "file_bytes": file_bytes,
-            "status": "corrupt_or_unreadable_pdf",
-            "locked": False,
-            "page_count": 0,
-            "pages": [],
-            "errors": [f"pypdf failed to open PDF: {exc}"],
-        }
-
-    if reader.is_encrypted:
-        try:
-            res = reader.decrypt("")
-            if not res:
-                raise ValueError("empty password rejected")
-        except Exception:
-            return {
-                "exists": True,
-                "doc_id": doc_id,
-                "path": str(path),
-                "sha256": sha256_hex,
-                "file_bytes": file_bytes,
-                "status": "rejected_encrypted",
-                "locked": True,
-                "was_encrypted": True,
-                "page_count": 0,
-                "pages": [],
-                "errors": ["PDF is encrypted and rejected empty user password."],
-            }
-
+    reader = PdfReader(str(path))
     pages_info = []
     for idx, page in enumerate(reader.pages):
         box = page.mediabox
         w = float(box.width)
         h = float(box.height)
-        txt = page.extract_text() or ""
+        txt = normalize_pdf_text(page.extract_text() or "")
         non_ws = sum(1 for c in txt if not c.isspace())
         g_cnt, g_reasons = count_garbled_chars(txt)
-        cls = "scanned" if non_ws < 20 else ("garbled" if g_cnt / max(1, non_ws) >= 0.08 else "digital")
+        cls = "empty" if not non_ws else ("garbled" if g_cnt / non_ws >= 0.08 else "digital")
+        if not non_ws:
+            # Probe image references without rendering or decoding compressed streams.
+            try:
+                resources = page["/Resources"].get_object()
+                objects = resources["/XObject"].get_object()
+                if any(obj.get_object().get("/Subtype") == "/Image" for obj in objects.values()):
+                    cls = "scanned"
+            except Exception:
+                pass
         pages_info.append({
             "page": idx + 1,
             "pdf_page_index": idx,
@@ -631,7 +641,8 @@ def _inspect_with_pypdf(
             "garble_count": g_cnt,
             "garble_ratio": round(g_cnt / max(1, non_ws), 4),
             "garble_reasons": g_reasons,
-            "image_coverage_ratio": 1.0 if cls == "scanned" else 0.0,
+            "image_coverage_ratio": 0.0,
+            "image_coverage_verified": False,
             "raster_regions": [],
             "unbacked_raster_count": 1 if cls == "scanned" else 0,
             "classification": cls,
@@ -651,7 +662,7 @@ def _inspect_with_pypdf(
         "classification_counts": dict(Counter(p["classification"] for p in pages_info)),
         "repeating_header_patterns": [],
         "repeating_footer_patterns": [],
-        "has_scanned_or_hybrid": any(p["classification"] != "digital" for p in pages_info),
+        "has_scanned_or_hybrid": any(p["classification"] in ("scanned", "hybrid", "garbled") for p in pages_info),
         "pages": pages_info,
         "errors": [],
     }
@@ -664,96 +675,112 @@ def _inspect_with_poppler(
     file_bytes: int,
     caps: dict[str, Any],
 ) -> dict[str, Any]:
-    pdfinfo_bin = caps.get("cli_tools", {}).get("pdfinfo")
-    pdftotext_bin = caps.get("cli_tools", {}).get("pdftotext")
-    if not pdfinfo_bin and not pdftotext_bin:
-        return {
-            "exists": True,
-            "doc_id": doc_id,
-            "path": str(path),
-            "sha256": sha256_hex,
-            "file_bytes": file_bytes,
-            "status": "no_pdf_backend",
-            "locked": False,
-            "page_count": 0,
-            "pages": [],
-            "errors": ["No PDF inspection backend available (pymupdf, pypdf, or poppler)."],
-        }
+    """Read all pages. Do not assume one page, A4 dimensions, or scans from metadata."""
+    import xml.etree.ElementTree as ET
+    tools = caps.get("cli_tools", {})
+    source = str(path.resolve())
+    count = 0
+    issues = []
+    failed_read = False
+    mode = ""
 
-    page_count = 1
-    if pdfinfo_bin:
-        proc = subprocess.run([pdfinfo_bin, str(path)], capture_output=True, text=True, timeout=30)
-        if "Incorrect password" in (proc.stderr or ""):
-            return {
-                "exists": True,
-                "doc_id": doc_id,
-                "path": str(path),
-                "sha256": sha256_hex,
-                "file_bytes": file_bytes,
-                "status": "rejected_encrypted",
-                "locked": True,
-                "page_count": 0,
-                "pages": [],
-                "errors": ["Poppler pdfinfo reported encrypted PDF requiring password."],
-            }
-        m = re.search(r"^Pages:\s+(\d+)", proc.stdout or "", re.MULTILINE)
-        if m:
-            page_count = int(m.group(1))
+    def run(name, *args):
+        nonlocal failed_read
+        try:
+            proc = subprocess.run([tools[name], *args], capture_output=True, timeout=30,
+                                  text=True, encoding="utf8", errors="replace")
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            issues.append(f"{name} unavailable ({type(exc).__name__}).")
+            return None
+        if re.search(r"password|encrypted document", proc.stderr or "", re.I):
+            raise ValueError("password required")
+        if proc.returncode != 0:
+            failed_read = True
+            issues.append(f"{name} failed (exit {proc.returncode}).")
+            return None
+        return proc.stdout or ""
+
+    if tools.get("pdfinfo"):
+        info = run("pdfinfo", source)
+        found = re.search(r"^Pages:\s*(\d+)", info or "", re.M)
+        if found:
+            count = int(found[1])
+
+    blocks = []
+    for name, args in (
+        ("pdftohtml", ("-xml", "-zoom", "1.0", "-i", "-stdout", source)),
+        ("pdftotext", ("-bbox-layout", "-enc", "UTF-8", source, "-")),
+    ):
+        if not tools.get(name):
+            continue
+        payload = run(name, *args)
+        if payload is None:
+            continue
+        try:
+            doc = ET.fromstring(payload)
+            candidate = []
+            for page in doc.iter():
+                if page.tag.split("}")[-1] != "page":
+                    continue
+                text = " ".join("".join(t.itertext()) for t in page.iter()
+                                if t.tag.split("}")[-1] in {"word", "text"})
+                w, h = (float(page.get(k, 0)) for k in ("width", "height"))
+                if not all(0 < v < float("inf") for v in (w,h)):
+                    raise ValueError("invalid geometry")
+                candidate.append((text, w, h))
+            if not candidate or (count and len(candidate) != count):
+                raise ValueError("page mismatch")
+            blocks, mode = candidate, name
+            break
+        except (ET.ParseError, ValueError, OverflowError):
+            issues.append(f"{name} did not return complete page geometry.")
+            failed_read = True
+    if not blocks and tools.get("pdftotext"):
+        plain = run("pdftotext", "-layout", "-enc", "UTF-8", source, "-")
+        if plain:
+            chunks = plain.split("\f")
+            if len(chunks) > 1 and not chunks[-1].strip():
+                chunks.pop()
+            if chunks and (not count or len(chunks) == count):
+                blocks = [(chunk, 0.0, 0.0) for chunk in chunks]
+                mode = "pdftotext"
+            else:
+                failed_read = True
+                issues.append("Text page count disagrees with metadata.")
+    if not blocks:
+        return {"status": "corrupt_or_unreadable_pdf" if failed_read else "no_pdf_backend",
+                "errors": issues or ["Metadata alone does not establish page content."]}
 
     pages_info = []
-    for idx in range(page_count):
-        txt = ""
-        if pdftotext_bin:
-            p = subprocess.run(
-                [pdftotext_bin, "-f", str(idx + 1), "-l", str(idx + 1), str(path), "-"],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            txt = p.stdout or ""
-        non_ws = sum(1 for c in txt if not c.isspace())
+    for idx, (txt, w, h) in enumerate(blocks):
+        txt = normalize_pdf_text(txt)
+        non_ws = sum(not c.isspace() for c in txt)
         g_cnt, g_reasons = count_garbled_chars(txt)
-        cls = "scanned" if non_ws < 20 else "digital"
+        cls = "empty" if not non_ws else ("garbled" if g_cnt / non_ws >= 0.08 else "digital")
         pages_info.append({
-            "page": idx + 1,
-            "pdf_page_index": idx,
-            "pdf_logical_label": None,
-            "printed_page_label": None,
-            "width": 595.0,
-            "height": 842.0,
-            "rotation": 0,
-            "char_count": non_ws,
-            "line_count": len(txt.splitlines()),
-            "garble_count": g_cnt,
-            "garble_ratio": round(g_cnt / max(1, non_ws), 4),
-            "garble_reasons": g_reasons,
-            "image_coverage_ratio": 1.0 if cls == "scanned" else 0.0,
-            "raster_regions": [],
-            "unbacked_raster_count": 1 if cls == "scanned" else 0,
-            "classification": cls,
+            "page": idx + 1, "pdf_page_index": idx, "pdf_logical_label": None,
+            "printed_page_label": None, "width": w, "height": h, "geometry_verified": bool(w and h),
+            "rotation": 0, "char_count": non_ws, "line_count": len(txt.splitlines()),
+            "garble_count": g_cnt, "garble_ratio": round(g_cnt / max(1, non_ws), 4),
+            "garble_reasons": g_reasons, "image_coverage_ratio": 0.0, "raster_regions": [],
+            "image_coverage_verified": False, "unbacked_raster_count": 0, "classification": cls,
         })
-
     return {
-        "exists": True,
-        "doc_id": doc_id,
-        "path": str(path),
-        "sha256": sha256_hex,
-        "file_bytes": file_bytes,
-        "status": "ok",
-        "backend": "poppler_cli",
-        "locked": False,
-        "page_count": page_count,
+        "exists": True, "doc_id": doc_id, "path": str(path), "sha256": sha256_hex,
+        "file_bytes": file_bytes, "status": "ok", "backend": "poppler_cli",
+        "poppler_tool": mode, "poppler_warnings": issues, "locked": False, "page_count": len(pages_info),
         "classification_counts": dict(Counter(p["classification"] for p in pages_info)),
-        "repeating_header_patterns": [],
-        "repeating_footer_patterns": [],
-        "has_scanned_or_hybrid": any(p["classification"] != "digital" for p in pages_info),
-        "pages": pages_info,
-        "errors": [],
+        "repeating_header_patterns": [], "repeating_footer_patterns": [],
+        "has_scanned_or_hybrid": any(p["classification"] in ("scanned", "hybrid", "garbled") for p in pages_info),
+        "pages": pages_info, "errors": [],
     }
 
 
 if __name__ == "__main__":
     import sys
+    # Structured CLI output must remain readable on redirected legacy consoles.
+    if getattr(sys.stdout, "reconfigure", None) and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
     target = sys.argv[1] if len(sys.argv) > 1 else ""
     env_caps = probe_environment()

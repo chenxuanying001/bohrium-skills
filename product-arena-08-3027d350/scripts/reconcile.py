@@ -5,6 +5,7 @@ import re
 
 def ref(b):
     return {"evidence_id": b["block_id"], "page": b["page"], "bbox": b["bbox"],
+            "geometry": "page_only" if b.get("has_geometry") is False else "positioned",
             "text": b["text"], "printed_page_label": b.get("printed_page_label")}
 
 
@@ -41,11 +42,15 @@ def index(bundles):
                 if not set(e["pages"]) <= pages or not set(e.get("member_table_ids",[])) <= {q["table_id"] for q in b["tables"]}:
                     issues.append({"reason": "check_stitched_members", "id": e["evidence_id"]})
                 continue
-            if e.get("page") not in pages or len(e.get("bbox") or []) != 4:
+            if e.get("page") not in pages or (e.get("geometry") != "page_only" and len(e.get("bbox") or []) != 4):
                 issues.append({"reason": "check_position", "id": e["evidence_id"]})
         for page in sorted(pages - {e.get("page") for e in evidence}):
             issues.append({"reason": "page_without_evidence", "page": page, "doc": b["doc_id"]})
         doc = {"doc_id": b["doc_id"], "sha256": b["preflight"].get("sha256"),
+               "backend": b["preflight"].get("backend"),
+               "backend_attempts": b["preflight"].get("backend_attempts", []),
+               "page_status": layout.get("page_status", []),
+               "stage_status": b.get("stage_status", {}),
                "pages": len(pages), "status": b["status"], "sections": [],
                "running_bands": [ref(x) for x in layout["headers_footers"]],
                "continuations": layout["continuations"], "stitched_tables": b["stitched_tables"],

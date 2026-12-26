@@ -74,31 +74,80 @@ def parse_single_pdf(
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
-    # 1. Complex tables & cross-page stitching
-    tables, stitched_tables, table_bboxes_by_page = structures_ocr.extract_tables_from_pdf(
-        pdf_path, prof, work_dir, caps=caps, doc_prefix=doc_prefix
-    )
+    # Use the actual opener for this document. One broken input or optional
+    # extension must not poison the backend selection for a subsequent document.
+    backend = prof.get("backend")
+    caps = {**caps, "python_modules":dict(caps.get("python_modules", {})),
+            "cli_tools":dict(caps.get("cli_tools", {}))}
+    if backend in ("pypdf", "poppler_cli"):
+        caps["python_modules"]["pdfplumber"] = False
+    if backend == "poppler_cli" and prof.get("poppler_tool") == "pdftotext":
+        caps["cli_tools"]["pdftohtml"] = None
+    issues, stages = [], {}
 
-    # 2. Equations & baseline-shifted sub/superscripts
-    equations, eq_bboxes_by_page = structures_ocr.extract_equations_from_pdf(
-        pdf_path, prof, table_bboxes_by_page, work_dir, caps=caps, doc_prefix=doc_prefix
-    )
+    def stage(name, fn, fallback, *args, **kwargs):
+        try:
+            result = fn(*args, **kwargs)
+            stages[name] = {"status":"ran"}
+            return result
+        except Exception as exc:
+            # Return other independently extracted evidence, without hiding a partial parse.
+            desc = type(exc).__name__
+            stages[name] = {"status":"failed", "exception":desc}
+            issues.append({"issue_type":"extraction_stage_failed", "stage":name, "status":"partial",
+                "doc_id":prof["doc_id"], "backend":backend, "exception":desc,
+                "detail":f"{name} failed ({desc}). Verify this part against the original PDF."})
+            return fallback
 
-    # 3. Multi-column valley-projection reading order, spanning blocks, headers/footers, footnotes
-    layout_res = layout_engine.extract_document_layout(
-        pdf_path,
-        prof,
-        table_bboxes_by_page=table_bboxes_by_page,
-        equation_bboxes_by_page=eq_bboxes_by_page,
-        caps=caps,
-        doc_prefix=doc_prefix,
-    )
+    tables, stitched_tables, table_bboxes_by_page = stage(
+        "tables", structures_ocr.extract_tables_from_pdf, ([], [], {}),
+        pdf_path, prof, work_dir, caps=caps, doc_prefix=doc_prefix)
+    equations, eq_bboxes_by_page = stage(
+        "equations", structures_ocr.extract_equations_from_pdf, ([], {}),
+        pdf_path, prof, table_bboxes_by_page, work_dir, caps=caps, doc_prefix=doc_prefix)
+    blank_layout = {"blocks":[], "headers_footers":[], "footnotes":[], "section_tree":[],
+                    "continuations":[], "reading_order_markdown":"", "page_status":[]}
+    layout_res = stage("layout", layout_engine.extract_document_layout, blank_layout,
+        pdf_path, prof, table_bboxes_by_page=table_bboxes_by_page,
+        equation_bboxes_by_page=eq_bboxes_by_page, caps=caps, doc_prefix=doc_prefix)
+    ocr_regions, uncertainties = stage(
+        "visual_ocr", structures_ocr.process_visual_and_ocr_regions, ([], []),
+        pdf_path, prof, layout_res["blocks"], work_dir, caps=caps, doc_prefix=doc_prefix)
+    uncertainties.extend(issues)
+    if backend != "pymupdf":
+        if stages["equations"]["status"]=="ran":
+            stages["equations"]={"status":"text_only","reason":"Baseline geometry unavailable"}
+        if backend != "pdfplumber" and stages["tables"]["status"]=="ran":
+            stages["tables"]={"status":"text_only","reason":"No grid backend available"}
+        for blk in layout_res["blocks"]:
+            import re
+            if re.search(r"(?:[=≈∑≤≥∫±×]|[↔→])", blk["text"]):
+                uncertainties.append({"issue_type":"verify_math_geometry","doc_id":prof["doc_id"],
+                    "page":blk["page"],"evidence_id":blk["block_id"],"status":"partial",
+                    "detail":"Math-like text retained. Check superscripts, subscripts and signs on the original page."})
+    for row in layout_res.get("page_status", []):
+        if row["status"] in {"unavailable","text_only","empty"}:
+            uncertainties.append({"issue_type":"page_"+row["status"],"page":row["page"],
+                "backend":row["backend"],"status":"partial","doc_id":prof["doc_id"],
+                "detail":"Check available text, visual content and physical coordinates against this page."})
+    for table in tables:
+        for warning in table.get("warnings", []):
+            uncertainties.append({"issue_type":"table_review","status":"partial",
+                "doc_id":prof["doc_id"],"page":table["page"],"evidence_id":table["table_id"],"detail":warning})
 
-    # 4. Scanned/hybrid/garbled/occluded OCR & high-DPI visual verification crops
-    ocr_regions, uncertainties = structures_ocr.process_visual_and_ocr_regions(
-        pdf_path, prof, layout_res["blocks"], work_dir, caps=caps, doc_prefix=doc_prefix
-    )
-
+    for row in tables + equations:
+        if not row.get("crop_path"):
+            uncertainties.append({"issue_type":"preview_unavailable", "status":"partial",
+                "doc_id":prof["doc_id"], "page":row["page"],
+                "evidence_id":row.get("table_id",row.get("equation_id")),
+                "detail":"No crop was rendered. Use the original page and bounding box."})
+    for blk in layout_res["blocks"] + layout_res["headers_footers"]:
+        if blk.get("has_geometry") is False:
+            blk["bbox"] = None
+            blk["column"] = None
+            for line in blk.get("lines", []):
+                if isinstance(line, dict):
+                    line["bbox"] = None
     # Guard against silent empty extraction on a non-empty digital PDF
     total_digital_chars = sum(int(p.get("char_count", 0)) for p in prof.get("pages", []))
     if total_digital_chars >= 25 and not layout_res["blocks"] and not tables and not equations:
@@ -125,6 +174,7 @@ def parse_single_pdf(
             "continues_to": blk.get("continues_to"),
             "continued_from": blk.get("continued_from"),
             "extractor": blk["extractor"],
+            "geometry": "page_only" if blk.get("has_geometry") is False else ("positioned" if blk.get("bbox") else "unavailable"),
             "confidence": blk["confidence"],
             "warnings": blk.get("warnings", []),
         })
@@ -140,13 +190,13 @@ def parse_single_pdf(
             "column": 0,
             "bbox": tbl["bbox"],
             "caption": tbl.get("caption"),
-            "warnings": tbl.get("warnings", []),
             "n_rows": tbl["n_rows"],
             "n_cols": tbl["n_cols"],
             "has_merged_cells": tbl["has_merged_cells"],
             "excerpt": tbl["markdown"][:800],
             "crop_path": tbl["crop_path"],
             "extractor": tbl["extractor"],
+            "warnings": tbl.get("warnings", []),
             "confidence": tbl["confidence"],
         })
 
@@ -159,9 +209,8 @@ def parse_single_pdf(
             "member_table_ids": st["member_table_ids"],
             "caption": st.get("caption"),
             "total_data_rows": st["total_data_rows"],
-            "column_paths": st["column_paths"], "skipped_header_rows": st["skipped_header_rows"],
             "excerpt": st["markdown"][:900],
-            "extractor": "pymupdf:cross_page_table_stitcher",
+            "extractor": f"{backend}:cross_page_table_stitcher",
             "confidence": 0.95,
         })
 
@@ -237,13 +286,17 @@ def parse_single_pdf(
         for u in uncertainties:
             md_parts.append(f"- **[{u['issue_type']}]** p.{u.get('page')} bbox={u.get('bbox')}: {u['detail']} (crop: `{u.get('crop_path')}`)\n")
 
-    overall_status = "partial" if uncertainties else "success"
+    if not evidence_records and not uncertainties:
+        uncertainties.append({"issue_type":"no_evidence", "status":"unverifiable",
+            "doc_id":prof["doc_id"], "detail":"No usable evidence was extracted."})
+    overall_status = "partial" if uncertainties or not evidence_records else "success"
     return {
         "doc_id": prof["doc_id"],
         "doc_prefix": doc_prefix,
         "status": overall_status,
         "preflight": prof,
         "layout": layout_res,
+        "stage_status": stages,
         "tables": tables,
         "stitched_tables": stitched_tables,
         "equations": equations,
@@ -320,6 +373,11 @@ def _autofill_structural_contract_fields(checkpoint: dict[str, Any], spec: dict[
             checkpoint[key] = all_blocks
 
 
+def _copy_distinct(src, dst):
+    if Path(src).resolve() != Path(dst).resolve():
+        shutil.copy2(src, dst)
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     t_start = time.perf_counter()
     deadline = t_start + max(15, int(args.deadline_seconds))
@@ -343,7 +401,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     if missing_pdfs and isinstance(checkpoint.get("uncertainty"), list):
         for mp in missing_pdfs:
-            checkpoint["uncertainty"].append({
+            contract_guard.append_generated(checkpoint, spec, "uncertainty", {
                 "issue_type": "missing_declared_input_pdf",
                 "path": mp,
                 "status": "unverifiable",
@@ -354,13 +412,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         if contract_guard.can_write_top_key("status", spec):
             checkpoint["status"] = contract_guard.choose_allowed_status("unverifiable", spec.get("status_enum"))
         if isinstance(checkpoint.get("uncertainty"), list):
-            checkpoint["uncertainty"].append({
+            contract_guard.append_generated(checkpoint, spec, "uncertainty", {
                 "issue_type": "missing_input_pdf",
                 "status": "unverifiable",
                 "detail": "No readable input PDF path found in case.json or /input directory.",
             })
         if isinstance(checkpoint.get("change_records"), list):
-            checkpoint["change_records"].append({
+            contract_guard.append_generated(checkpoint, spec, "change_records", {
                 "timestamp": contract_guard.utc_now_iso(),
                 "stage": "pdf_discovery",
                 "detail": "Halted cleanly because 0 PDFs were found.",
@@ -429,11 +487,11 @@ def cmd_run(args: argparse.Namespace) -> int:
 
         # Persist completed document artifacts incrementally after each PDF
         artifact_paths = write_work_artifacts(work_dir, bundles)
-        shutil.copy2(artifact_paths["parsed_document_md"], out_dir / "parsed_document.md")
+        _copy_distinct(artifact_paths["parsed_document_md"], out_dir / "parsed_document.md")
 
     artifact_paths = write_work_artifacts(work_dir, bundles)
-    shutil.copy2(artifact_paths["parsed_document_md"], out_dir / "parsed_document.md")
-    shutil.copy2(artifact_paths["evidence_jsonl"], out_dir / "evidence.jsonl")
+    _copy_distinct(artifact_paths["parsed_document_md"], out_dir / "parsed_document.md")
+    _copy_distinct(artifact_paths["evidence_jsonl"], out_dir / "evidence.jsonl")
 
     all_ev = [rec for b in bundles for rec in b.get("evidence_records", [])]
     all_unc = [u for b in bundles for u in b.get("uncertainty", [])]
@@ -442,24 +500,30 @@ def cmd_run(args: argparse.Namespace) -> int:
     import reconcile
     index = reconcile.index(bundles)
     contract_guard.atomic_write_json(out_dir / "document_index.json", index)
-    shutil.copy2(artifact_paths["structured_parse_json"], out_dir / "structured_parse.json")
+    _copy_distinct(artifact_paths["structured_parse_json"], out_dir / "structured_parse.json")
     for problem in index["issues"]:
         all_unc.append({"issue_type": "reconciliation", "status": "partial", "detail": str(problem)})
-    # Promote all indexed crops, even if a closed contract has no sources key.
+    # Promote only images referenced by this run. Old crops may remain in a reused work directory.
     if work_dir.resolve() != out_dir.resolve():
-        previews = out_dir / "previews"
-        candidates = list((work_dir / "crops").glob("*.png"))
-        if candidates:
-            previews.mkdir(parents=True, exist_ok=True)
-            for file in candidates:
-                if file.is_file() and not file.is_symlink():
-                    shutil.copy2(file, previews / file.name)
-            import re
-            for filename in ("document_index.json", "structured_parse.json", "parsed_document.md", "evidence.jsonl"):
-                target = out_dir / filename
-                content = target.read_text(encoding="utf-8")
-                content = re.sub(r"crops/([A-Za-z0-9_.-]+\.png)", r"previews/\1", content)
-                target.write_text(content, encoding="utf-8")
+        targets = {"documents":bundles}
+        _, missing = contract_guard.promote_referenced_previews(targets, work_dir, out_dir)
+        if missing:
+            all_unc.append({"issue_type":"missing_preview_files","status":"partial",
+                            "detail":f"Verify {len(missing)} missing previews against source pages."})
+        delivered = targets["documents"]
+        for b in delivered:
+            for rec in b["evidence_records"] + b["uncertainty"]:
+                crop = rec.get("crop_path")
+                if crop and crop.startswith("previews/"):
+                    b["full_markdown"]=b["full_markdown"].replace("crops/"+Path(crop).name,crop)
+        contract_guard.atomic_write_json(out_dir/"structured_parse.json", delivered)
+        index = reconcile.index(delivered)
+        contract_guard.atomic_write_json(out_dir/"document_index.json", index)
+        (out_dir/"parsed_document.md").write_text("\n\n---\n\n".join(b["full_markdown"] for b in delivered)+"\n",encoding="utf8")
+        lines = (json.dumps(e, ensure_ascii=False)+"\n" for b in delivered for e in b["evidence_records"])
+        (out_dir/"evidence.jsonl").write_text("".join(lines),encoding="utf8")
+        bundles = delivered
+        all_ev = [rec for b in bundles for rec in b["evidence_records"]]
     _autofill_structural_contract_fields(checkpoint, spec, bundles)
     for key in list(checkpoint):
         name = key.lower()
@@ -503,10 +567,18 @@ def cmd_run(args: argparse.Namespace) -> int:
             ],
         }
 
+    # Only project this automatically generated draft. The full structures stay
+    # in structured_parse.json and strict finalization still checks user edits.
+    if spec["contract_kind"] == "json_schema":
+        for key in checkpoint:
+            if key != "case_id":
+                checkpoint[key] = contract_guard.generated_field(spec, key, checkpoint[key])
     unresolved_req = contract_guard.find_unresolved_required_fields(checkpoint, spec)
-    if any_locked and len(bundles) == 1:
+    if bundles and all(b["status"]=="unverifiable" for b in bundles):
+        desired_status="unverifiable"
+    elif any_locked and len(bundles) == 1:
         desired_status = "rejected_encrypted"
-    elif all_unc or missing_pdfs or unresolved_req or not all_ev or spec["contract_kind"] in ("prose","unspecified"):
+    elif all_unc or missing_pdfs or unresolved_req or not all_ev or spec.get("case_parse_error") or spec["contract_kind"] in ("prose","unspecified"):
         desired_status = "partial"
     else:
         desired_status = "success"
@@ -516,7 +588,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     promoted, _ = contract_guard.promote_referenced_previews(checkpoint, work_dir, out_dir)
     if isinstance(checkpoint.get("change_records"), list):
-        checkpoint["change_records"].append({
+        contract_guard.append_generated(checkpoint, spec, "change_records", {
             "timestamp": contract_guard.utc_now_iso(),
             "stage": "deterministic_parse_complete",
             "detail": (
@@ -524,6 +596,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                 f"unresolved_required_fields={unresolved_req}, promoted_previews={len(promoted)}."
             ),
         })
+    validation_errors = contract_guard.validate_result_payload(checkpoint, spec)
+    if validation_errors and desired_status == "success":
+        desired_status = "partial"
+        if contract_guard.can_write_top_key("status", spec):
+            checkpoint["status"] = contract_guard.choose_allowed_status(desired_status, spec.get("status_enum"))
     contract_guard.atomic_write_json(result_path, checkpoint)
 
     total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
@@ -534,9 +611,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         "allows_extra_top_keys": spec["allows_extra_top_keys"],
         "required_contract_keys": spec["required_keys"],
         "unresolved_required_fields": unresolved_req,
+        "validation_errors": validation_errors,
         "first_checkpoint_ms": first_checkpoint_ms,
         "total_elapsed_ms": total_ms,
-        "pdfs_parsed": [str(p) for p in pdfs],
+        "pdfs_parsed": [str(p) for p,b in zip(pdfs,bundles) if b["preflight"].get("status")=="ok"],
+        "document_status": [{"id":b["doc_prefix"],"status":b["status"],"backend":b["preflight"].get("backend")}
+                            for b in bundles],
         "missing_declared_pdfs": missing_pdfs,
         "counts": {
             "evidence_records": len(all_ev),
@@ -638,4 +718,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    contract_guard.ensure_utf8_paths()
+    # Structured CLI output must remain readable on redirected legacy consoles.
+    if getattr(sys.stdout, "reconfigure", None) and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     raise SystemExit(main())

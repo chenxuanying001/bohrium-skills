@@ -17,9 +17,29 @@ import datetime as dt
 import json
 import os
 import shutil
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
+
+
+def ensure_utf8_paths() -> None:
+    """For a direct Python CLI in a POSIX ASCII locale, decode filenames as UTF-8."""
+    import sys
+    if os.name != "posix" or sys.getfilesystemencoding() != "ascii" or sys.flags.utf8_mode:
+        return
+    # Never restart an embedding process, an import, or a runpy wrapper.
+    original = getattr(sys, "orig_argv", [])
+    start = len(original) - len(sys.argv)
+    if start < 1 or not sys.executable or original[start:] != sys.argv:
+        return
+    flags = original[1:start]
+    if "-m" in flags or "-c" in flags:
+        return
+    if flags[-1:] == ["--"]:
+        flags = flags[:-1]
+    # The explicit interpreter option overrides PYTHONUTF8=0 and prevents recursion.
+    os.execv(sys.executable, [sys.executable, *flags, "-X", "utf8", "--", *sys.argv])
 
 
 def utc_now_iso() -> str:
@@ -97,7 +117,7 @@ def discover_case_pdfs(
     base = case_path.resolve().parent if case_path and case_path.is_file() else None
 
     def resolve_one(raw_str: str, base_dir: Path | None) -> None:
-        cand = Path(raw_str)
+        cand = Path(raw_str.replace("\\","/"))
         candidates: list[Path] = []
         if cand.is_absolute():
             candidates.append(cand)
@@ -143,7 +163,9 @@ def discover_case_pdfs(
 
     scan_dirs = [d for d in [base, Path("/input")] if d is not None and d.is_dir()]
     for sdir in scan_dirs:
-        for p in sorted(sdir.rglob("*.pdf")):
+        for p in sorted(sdir.rglob("*")):
+            if not p.is_file() or p.suffix.lower()!=".pdf":
+                continue
             rp = str(p.resolve())
             if rp not in seen:
                 seen.add(rp)
@@ -280,6 +302,32 @@ def can_write_top_key(key: str, spec: dict[str, Any]) -> bool:
     return bool(spec.get("allows_extra_top_keys", True)) or (key in spec.get("initial_fields", {})) or (key in spec.get("required_keys", []))
 
 
+def project_generated(value: Any, schema: Any) -> Any:
+    """Restrict generated records to declared closed fields, never invent missing values."""
+    if not isinstance(schema, dict):
+        return value
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        return [project_generated(item, schema["items"]) for item in value]
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        if isinstance(props, dict) and (props or schema.get("additionalProperties") is False):
+            return {k: project_generated(v, props.get(k)) for k, v in value.items()
+                    if k in props or schema.get("additionalProperties") is not False}
+    return value
+
+
+def generated_field(spec, key, value):
+    if spec.get("contract_kind") != "json_schema":
+        return value
+    props = spec["raw_contract"].get("properties", {})
+    return project_generated(value, props.get(key)) if isinstance(props, dict) else value
+
+
+def append_generated(payload, spec, key, record):
+    # Only constrain our own additions. Never trim an invalid user patch to make it pass.
+    payload[key].extend(generated_field(spec, key, [record]))
+
+
 def choose_allowed_status(desired: str, status_enum: list[str] | None) -> str:
     """Map desired lifecycle status to contract enum without ever coercing partial/failed to success."""
     if not status_enum:
@@ -300,26 +348,47 @@ def choose_allowed_status(desired: str, status_enum: list[str] | None) -> str:
         for val in status_enum:
             if val.lower() not in {"success", "completed", "ok", "done", "complete"}:
                 return val
-    return status_enum[0]
+    return status_enum[0] if desired=="success" else desired
+
+
+def _blank(val):
+    if isinstance(val,str):
+        return not val.strip()
+    if isinstance(val,dict):
+        return all(_blank(v) for v in val.values())
+    if isinstance(val,list):
+        return all(_blank(v) for v in val)
+    return val is None
 
 
 def find_unresolved_required_fields(payload: dict[str, Any], spec: dict[str, Any]) -> list[str]:
-    """Return required answer fields that still hold empty/placeholder initial values."""
-    audit_meta_keys = {"case_id", "status", "sources", "uncertainty", "change_records"}
-    unresolved: list[str] = []
-    for rk in spec.get("required_keys", []):
-        if rk in audit_meta_keys:
-            continue
-        val = payload.get(rk)
-        if val is None or (isinstance(val, (str, list, dict)) and not val) or (isinstance(val,dict) and all(v in (None,"",[],{}) for v in val.values())):
-            unresolved.append(rk)
-    return unresolved
+    """Keep zero and false as data. Check nested required fields as well as containers."""
+    missing=[]
+    def visit(val,schema,path):
+        if _blank(val):
+            missing.append(path)
+            return
+        if not isinstance(schema,dict):
+            return
+        if isinstance(val,dict):
+            for k in schema.get("required",[]) or []:
+                visit(val.get(k),schema.get("properties",{}).get(k,{}),path+"/"+str(k))
+        elif isinstance(val,list) and isinstance(schema.get("items"),dict):
+            for i,v in enumerate(val):
+                visit(v,schema["items"],path+"/"+str(i))
+    raw=spec.get("raw_contract")
+    props=raw.get("properties",{}) if isinstance(raw,dict) else {}
+    for name in spec["required_keys"]:
+        if name not in {"case_id","status","sources","uncertainty","change_records"}:
+            visit(payload.get(name),props.get(name,{}),name)
+    return missing
 
 
 def init_checkpoint(
     spec: dict[str, Any],
     result_path: Path,
     note: str = "Initial partial contract checkpoint created prior to heavy PDF extraction.",
+    *, persist: bool = True,
 ) -> dict[str, Any]:
     """Write immediate valid partial result.json respecting closed additionalProperties schemas."""
     payload: dict[str, Any] = copy.deepcopy(spec["initial_fields"])
@@ -336,27 +405,32 @@ def init_checkpoint(
         payload["change_records"] = []
 
     if isinstance(payload.get("change_records"), list):
-        payload["change_records"].append({
+        append_generated(payload, spec, "change_records", {
             "timestamp": utc_now_iso(),
             "stage": "init_checkpoint",
             "detail": note,
         })
 
     if spec.get("case_parse_error") and isinstance(payload.get("uncertainty"), list):
-        payload["uncertainty"].append({
+        append_generated(payload, spec, "uncertainty", {
             "issue_type": "malformed_case_json",
             "status": "warning",
             "detail": spec["case_parse_error"],
         })
 
     if spec["contract_kind"] == "prose" and isinstance(payload.get("uncertainty"), list):
-        payload["uncertainty"].append({
+        append_generated(payload, spec, "uncertainty", {
             "issue_type": "prose_output_contract",
             "status": "needs_agent_field_mapping",
             "detail": "output_contract is specified in prose; verify field names against task.md before finalization.",
         })
 
-    atomic_write_json(result_path, payload)
+    if persist:
+        atomic_write_json(result_path,payload)
+        # A new parse supersedes all earlier field assignments, even if an ID was reused.
+        old=result_path.parent/"field_provenance.json"
+        if old.exists():
+            atomic_write_json(old,{"case_id":spec["case_id"],"field_provenance":[]})
     return payload
 
 
@@ -397,11 +471,12 @@ def _set_json_pointer(doc: dict[str, Any], pointer: str, value: Any) -> None:
 def load_evidence_index(evidence_jsonl: Path | None) -> dict[str, dict[str, Any]]:
     """Load evidence.jsonl safely, indexing both canonical `d1_p1_b001` IDs and unique short `p1_b001` aliases."""
     index: dict[str, dict[str, Any]] = {}
+    ambiguous=set()
     alias_counts: dict[str, int] = {}
     alias_records: dict[str, dict[str, Any]] = {}
     if not evidence_jsonl or not evidence_jsonl.is_file():
         return index
-    for line in evidence_jsonl.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in evidence_jsonl.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         if not line.strip():
             continue
         try:
@@ -414,6 +489,8 @@ def load_evidence_index(evidence_jsonl: Path | None) -> dict[str, dict[str, Any]
         if not eid:
             continue
         eid_s = str(eid)
+        if eid_s in index:
+            ambiguous.add(eid_s)
         index[eid_s] = rec
         # Register short alias without leading `d<N>_` ONLY when unambiguous across single-PDF cases
         if "_" in eid_s and eid_s.startswith("d") and eid_s.split("_", 1)[0][1:].isdigit():
@@ -425,6 +502,8 @@ def load_evidence_index(evidence_jsonl: Path | None) -> dict[str, dict[str, Any]
         if cnt == 1 and short_id not in index:
             index[short_id] = alias_records[short_id]
 
+    for name in ambiguous:
+        index.pop(name,None)
     return index
 
 
@@ -432,44 +511,59 @@ def promote_referenced_previews(
     payload: dict[str, Any],
     work_dir: Path | None,
     output_root: Path,
+    *, deferred: dict[Path,Path] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Copy referenced work_dir/crops/*.png into output_root/previews/ and verify target existence."""
-    promoted: list[str] = []
-    missing_previews: list[str] = []
-
-    def rewrite_obj(obj: Any) -> Any:
-        if isinstance(obj, dict):
-            new_d = {}
-            for k, v in obj.items():
-                if k in ("crop_path", "preview_path") and isinstance(v, str) and v:
-                    if v.startswith("crops/"):
-                        if work_dir is not None:
-                            src = work_dir / v
-                            if src.is_file() and not src.is_symlink() and src.resolve().parent == (work_dir / "crops").resolve() and src.suffix.lower() == ".png":
-                                dst_rel = f"previews/{src.name}"
-                                dst = output_root / dst_rel
-                                dst.parent.mkdir(parents=True, exist_ok=True)
-                                shutil.copy2(src, dst)
-                                if dst_rel not in promoted:
-                                    promoted.append(dst_rel)
-                                new_d[k] = dst_rel
-                                continue
-                        missing_previews.append(v)
-                        new_d[k] = None
-                        continue
-                    elif v.startswith("previews/"):
-                        if not (output_root / v).is_file():
-                            missing_previews.append(v)
-                new_d[k] = rewrite_obj(v)
-            return new_d
-        if isinstance(obj, list):
-            return [rewrite_obj(x) for x in obj]
-        return obj
-
-    updated = rewrite_obj(payload)
-    payload.clear()
-    payload.update(updated)
-    return promoted, missing_previews
+    """Check work/preview references. Finalization defers writes until all checks pass."""
+    copies=deferred if deferred is not None else {}
+    missing=[]
+    visited=set()
+    def rewrite(v):
+        name=v.replace("\\","/")
+        parts=name.split("/")
+        if len(parts)!=2 or parts[0] not in {"crops","previews"} or not parts[1] or ":" in parts[1]:
+            missing.append(v)
+            return None
+        source=work_dir if parts[0]=="crops" else output_root
+        dest=output_root/"previews"/parts[1]
+        if source is None:
+            missing.append(v)
+            return None
+        src=source/name
+        try:
+            ok=(src.suffix.lower()==".png" and not src.is_symlink() and not src.parent.is_symlink()
+                and src.resolve().parent==source.resolve()/parts[0] and src.is_file()
+                and not dest.is_symlink() and not dest.parent.is_symlink()
+                and dest.resolve().parent==output_root.resolve()/"previews")
+        except (OSError,ValueError,RuntimeError):
+            ok=False
+        if not ok:
+            missing.append(v)
+            return None
+        if parts[0]=="crops":
+            copies[dest]=src
+        return "previews/"+parts[1]
+    def visit(obj):
+        # The same records can belong to both uncertainty and the review queue.
+        # A rewritten preview path is not on disk until traversal is complete.
+        if isinstance(obj, (dict, list)):
+            if id(obj) in visited:
+                return
+            visited.add(id(obj))
+        if isinstance(obj,dict):
+            for k,v in obj.items():
+                if k in ("crop_path","preview_path") and isinstance(v,str) and v:
+                    obj[k]=rewrite(v)
+                else:
+                    visit(v)
+        elif isinstance(obj,list):
+            for v in obj:
+                visit(v)
+    visit(payload)
+    if deferred is None:
+        for dst,src in copies.items():
+            dst.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(src,dst)
+    return ["previews/"+p.name for p in copies],list(dict.fromkeys(missing))
 
 
 def _matches_json_type(val: Any, expected_type: str) -> bool:
@@ -569,14 +663,22 @@ def finalize_result(
     if work_dir is None and evidence_jsonl is not None:
         work_dir = evidence_jsonl.parent
 
+    def fail(reason):
+        return {"status":"validation_failed","result_path":str(result_path),"validation_errors":[str(reason)]}
+    def same_case(other):
+        return type(other) is type(spec["case_id"]) and other==spec["case_id"]
+    if case_path is not None and (not case_path.is_file() or spec["case_parse_error"]):
+        return fail(spec["case_parse_error"] or "missing case")
     if result_path.is_file():
-        try:
-            loaded = json.loads(result_path.read_text(encoding="utf-8"))
-            payload = copy.deepcopy(loaded) if isinstance(loaded, dict) else init_checkpoint(spec, result_path)
-        except Exception:
-            payload = init_checkpoint(spec, result_path)
+        payload=json.loads(result_path.read_text(encoding="utf-8-sig"))
+        if not isinstance(payload,dict):
+            return fail("result must be an object")
+        if case_path is None and "case_id" in payload:
+            spec["case_id"]=payload["case_id"]
+        if "case_id" in payload and not same_case(payload["case_id"]):
+            return fail("case_id mismatch; run a new parse in a separate directory")
     else:
-        payload = init_checkpoint(spec, result_path)
+        payload=init_checkpoint(spec,result_path,persist=False)
 
     ev_index = load_evidence_index(evidence_jsonl)
     unresolved_citations: list[str] = []
@@ -584,19 +686,31 @@ def finalize_result(
     field_provenance: list[dict[str, Any]] = []
     cited_records: list[dict[str, Any]] = []
 
+    prov_out=out_dir/"field_provenance.json"
+    if prov_out.is_file() and result_path.is_file():
+        history=json.loads(prov_out.read_text(encoding="utf-8-sig"))
+        if isinstance(history,dict) and same_case(history.get("case_id")):
+            field_provenance=[r for r in history.get("field_provenance",[]) if isinstance(r,dict) and r.get("path")]
+
     if patch_path and patch_path.is_file():
-        patch_data = json.loads(patch_path.read_text(encoding="utf-8"))
+        patch_data = json.loads(patch_path.read_text(encoding="utf-8-sig"))
         if not isinstance(patch_data, dict):
             raise ValueError("agent_patch.json root must be a JSON object")
 
+        if "case_id" in patch_data and not same_case(patch_data["case_id"]):
+            return fail("patch case_id mismatch")
+        if "patches" in patch_data and not isinstance(patch_data["patches"],list):
+            return fail("patches must be an array")
         if isinstance(patch_data.get("patches"), list):
             for entry in patch_data["patches"]:
-                if not isinstance(entry, dict):
-                    continue
-                ptr = str(entry.get("path", ""))
-                if not ptr or ptr in ("/case_id", "case_id"):
-                    continue
-                top_key = ptr.lstrip("/").split("/", 1)[0]
+                if not isinstance(entry,dict):
+                    return fail("patch entry must be an object")
+                ptr=entry.get("path")
+                if not isinstance(ptr,str) or not ptr.startswith("/") or ptr.startswith("//") or ptr=="/" or re.search("~(?![01])",ptr):
+                    return fail(f"invalid JSON Pointer: {ptr!r}")
+                top_key=ptr.split("/",2)[1].replace("~1","/").replace("~0","~")
+                if top_key=="case_id":
+                    return fail("a patch cannot change case_id")
                 if not can_write_top_key(top_key, spec):
                     unresolved_citations.append(f"unauthorized_key:{top_key}")
                     continue
@@ -618,7 +732,14 @@ def finalize_result(
                 elif not non_answer:
                     uncited_patches.append(ptr)
 
+                if strict and _blank(entry.get("value")) and not non_answer:
+                    return fail(f"empty value at {ptr}: give non_answer_status and reason")
+                if non_answer and (not isinstance(non_answer,str) or not non_answer.strip() or not str(entry.get("reason") or "").strip()):
+                    return fail(f"missing non-answer explanation at {ptr}")
                 _set_json_pointer(payload, ptr, entry.get("value"))
+                # Replacing an object also invalidates its previous children, and conversely.
+                field_provenance=[r for r in field_provenance if not (
+                    r["path"]==ptr or r["path"].startswith(ptr+"/") or ptr.startswith(r["path"]+"/"))]
                 field_provenance.append({
                     "path": ptr,
                     "evidence_ids": valid_eids,
@@ -636,24 +757,28 @@ def finalize_result(
         if "status" in patch_data and can_write_top_key("status", spec):
             payload["status"] = choose_allowed_status(str(patch_data["status"]), spec.get("status_enum"))
 
+    for row in field_provenance:
+        for eid in row.get("evidence_ids",[]):
+            if evidence_jsonl is not None and eid not in ev_index:
+                unresolved_citations.append(str(eid))
     if cited_records and can_write_top_key("sources", spec):
         existing_sources = payload.get("sources") if isinstance(payload.get("sources"), list) else []
         # Put explicitly cited evidence records first
         seen_eids = {str(r.get("evidence_id")) for r in cited_records}
-        merged_sources = list(cited_records) + [
+        merged_sources = generated_field(spec, "sources", cited_records) + [
             s for s in existing_sources
             if isinstance(s, dict) and str(s.get("evidence_id")) not in seen_eids
         ]
         payload["sources"] = merged_sources
 
     if unresolved_citations and isinstance(payload.get("uncertainty"), list):
-        payload["uncertainty"].append({
+        append_generated(payload, spec, "uncertainty", {
             "issue_type": "unresolved_or_unauthorized_patch_references",
             "status": "warning",
             "detail": f"Patch contained unresolved references: {sorted(set(unresolved_citations))}",
         })
     if uncited_patches and isinstance(payload.get("uncertainty"), list):
-        payload["uncertainty"].append({
+        append_generated(payload, spec, "uncertainty", {
             "issue_type": "uncited_semantic_patch_fields",
             "status": "warning",
             "detail": f"Fields patched without explicit evidence_ids or non_answer_status: {uncited_patches}",
@@ -661,7 +786,7 @@ def finalize_result(
 
     unresolved_req = find_unresolved_required_fields(payload, spec)
     if unresolved_req and isinstance(payload.get("uncertainty"), list):
-        payload["uncertainty"].append({
+        append_generated(payload, spec, "uncertainty", {
             "issue_type": "unresolved_required_contract_fields",
             "status": "partial",
             "fields": unresolved_req,
@@ -669,27 +794,27 @@ def finalize_result(
         })
 
     if can_write_top_key("status", spec):
-        if unresolved_citations or unresolved_req or uncited_patches or any(x["non_answer_status"] for x in field_provenance):
+        if unresolved_citations or unresolved_req or uncited_patches or any(x.get("non_answer_status") for x in field_provenance):
             if str(payload.get("status", "")).lower() in {"success", "completed", "ok", "done", "complete"}:
                 payload["status"] = choose_allowed_status("partial", spec.get("status_enum"))
 
     if can_write_top_key("case_id", spec):
         payload["case_id"] = spec["case_id"]
 
-    promoted, missing_previews = promote_referenced_previews(payload, work_dir, out_dir)
+    pending={}
+    preview_payload={"result":payload}
+    if not can_write_top_key("sources",spec):
+        preview_payload["cited"]=[copy.deepcopy(ev_index[e]) for r in field_provenance for e in r.get("evidence_ids",[]) if e in ev_index]
+    promoted, missing_previews = promote_referenced_previews(preview_payload,work_dir,out_dir,deferred=pending)
     if missing_previews and isinstance(payload.get("uncertainty"), list):
-        payload["uncertainty"].append({
+        append_generated(payload, spec, "uncertainty", {
             "issue_type": "missing_preview_files",
             "status": "warning",
             "detail": f"Referenced crop/preview files could not be promoted: {missing_previews}",
         })
 
-    if field_provenance:
-        prov_out = out_dir / "field_provenance.json"
-        atomic_write_json(prov_out, {"case_id": spec["case_id"], "field_provenance": field_provenance})
-
     if isinstance(payload.get("change_records"), list):
-        payload["change_records"].append({
+        append_generated(payload, spec, "change_records", {
             "timestamp": utc_now_iso(),
             "stage": "finalize",
             "detail": (
@@ -715,6 +840,12 @@ def finalize_result(
             "promoted_previews": promoted,
         }
 
+    # The old result, field map and preview bytes remain untouched on validation failure.
+    for dst,src in pending.items():
+        dst.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(src,dst)
+    if field_provenance or prov_out.exists():
+        atomic_write_json(prov_out,{"case_id":spec["case_id"],"field_provenance":field_provenance})
     atomic_write_json(result_path, payload)
     return {
         "status": "finalized" if not errors else "finalized_with_warnings",
@@ -769,4 +900,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    ensure_utf8_paths()
+    import sys
+    # Structured CLI output must remain readable on redirected legacy consoles.
+    if getattr(sys.stdout, "reconfigure", None) and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    try:
+        raise SystemExit(main())
+    except (ValueError,TypeError,IndexError,KeyError,OSError) as exc:
+        print(json.dumps({"status":"validation_failed","validation_errors":[str(exc)]},ensure_ascii=False))
+        raise SystemExit(2)
